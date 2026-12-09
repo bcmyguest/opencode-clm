@@ -1,132 +1,23 @@
 // Plugin wiring tests for OpenCode 2: `setup` driven the way OpenCode 2.1.1 calls it.
-import { readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
-import plugin, { server } from "../index.ts";
+import plugin, { checkSessionID } from "../index.ts";
+import { ClmSession } from "../src/clm.ts";
 import { COMPACT_COMMAND, STATUS_COMMAND } from "../src/commands.ts";
 import type { V2Message } from "../src/opencode-v2.ts";
-import { setup, type V2Context } from "../src/v2.ts";
-import { SESSION, tempDir } from "./fixtures.ts";
+import { SKILLS_DIR } from "../src/settings.ts";
+import { SESSION } from "./fixtures.ts";
 import { replaceBody } from "./helpers.ts";
-
-type Callback = (event: any) => Promise<void> | void;
-
-interface Harness {
-	directory: string;
-	hooks: Map<string, Callback>;
-	commands: Map<string, { execute(input: any): Promise<void> }>;
-	tools: Map<string, any>;
-	skills: any[];
-	synthetic: Array<{ sessionID: string; text: string; description?: string; resume?: boolean }>;
-	prompts: Array<Record<string, unknown>>;
-	metadata: Map<string, Record<string, unknown>>;
-	emit(event: { type: string; data: Record<string, unknown> }): Promise<void>;
-	cleanup: (() => void) | void;
-}
-
-async function load(options: Record<string, unknown> = {}): Promise<Harness> {
-	const directory = tempDir("clm-v2-");
-	const hooks = new Map<string, Callback>();
-	const commands = new Map<string, any>();
-	const tools = new Map<string, any>();
-	const skills: any[] = [];
-	const synthetic: Harness["synthetic"] = [];
-	const prompts: Harness["prompts"] = [];
-	const metadata = new Map<string, Record<string, unknown>>();
-	const queue: Array<{ type: string; data: Record<string, unknown> }> = [];
-	let wake: (() => void) | undefined;
-	let posted = 0;
-	const registration = { dispose: async () => undefined };
-	const ctx: V2Context = {
-		location: { directory },
-		options: { mirrorDir: join(directory, "mirrors"), ...options },
-		session: {
-			get: async ({ sessionID }) => ({ id: sessionID, time: { created: 1 }, metadata: metadata.get(sessionID) ?? {} }),
-			update: async ({ sessionID, metadata: next }) => void metadata.set(sessionID, next ?? {}),
-			prompt: async (input) => void prompts.push(input),
-			synthetic: async (input) => {
-				synthetic.push(input);
-				return { id: `msg_display${++posted}` };
-			},
-			hook: async (name, callback) => (hooks.set(name, callback), registration),
-		},
-		tool: {
-			transform: async (callback) => (callback({ add: (definition) => tools.set(String(definition.name), definition) }), registration),
-			hook: (async (name: string, callback: Callback) => (hooks.set(`tool.${name}`, callback), registration)) as never,
-		},
-		command: {
-			transform: async (callback) => (callback({ add: (definition) => commands.set(definition.name, definition) }), registration),
-		},
-		skill: {
-			transform: async (callback) => (callback({ add: (skill) => skills.push(skill), get: () => undefined }), registration),
-		},
-		model: { list: async () => ({ data: [{ providerID: "p", id: "m", limit: { context: 100_000, output: 8_000 } }] }) },
-		event: {
-			subscribe: ({ signal }) => ({
-				async *[Symbol.asyncIterator]() {
-					while (!signal.aborted) {
-						while (queue.length > 0) yield queue.shift()!;
-						await new Promise<void>((resolve) => (wake = resolve));
-					}
-				},
-			}),
-		},
-	};
-	const cleanup = await setup(ctx);
-	const emit = async (event: { type: string; data: Record<string, unknown> }) => {
-		queue.push(event);
-		wake?.();
-		await Bun.sleep(5);
-	};
-	return { directory, hooks, commands, tools, skills, synthetic, prompts, metadata, emit, cleanup };
-}
-
-function conversation(big = "x".repeat(400)): V2Message[] {
-	return [
-		{ id: "msg_u1", role: "user", content: [{ type: "text", text: "Inspect the repository and report." }] },
-		{
-			id: "msg_a1",
-			role: "assistant",
-			content: [
-				{ type: "text", text: "Looking at files." },
-				{ type: "tool-call", id: "call_1", name: "read", input: { path: "/repo/big.txt" } },
-			],
-		},
-		{ role: "tool", content: [{ type: "tool-result", id: "call_1", name: "read", result: { type: "text", value: `big output\n${big}` } }] },
-		{ id: "msg_a2", role: "assistant", content: [{ type: "text", text: "Found what I need." }] },
-	];
-}
-
-async function request(h: Harness, messages: V2Message[], name = "context") {
-	const event = {
-		sessionID: SESSION,
-		agent: "build",
-		model: { providerID: "p", id: "m" },
-		system: [{ type: "text" as const, text: "You are OpenCode." }],
-		messages,
-		tools: { read: { description: "Read a file", input: { type: "object" } } },
-	};
-	await h.hooks.get(name)!(event);
-	return event;
-}
-
-const mirrorPath = (h: Harness) => join(h.directory, "mirrors", `clm-${SESSION}`, "LIVE_CONTEXT.md");
-
-/** The request rows of the session's events log. */
-const requestRows = (h: Harness) =>
-	readFileSync(join(h.directory, "mirrors", `clm-${SESSION}`, "events.jsonl"), "utf8")
-		.trim()
-		.split("\n")
-		.map((line) => JSON.parse(line))
-		.filter((row) => row.event === "request");
+import { conversation, load, mirrorPath, request, requestRows, type Harness } from "./v2-harness.ts";
 
 describe("module shape", () => {
-	test("one default export serves OpenCode 1 (server) and OpenCode 2 (id + setup)", () => {
+	test("the default export is an OpenCode 2 plugin: id + setup", () => {
 		expect(plugin.id).toBe("opencode-clm");
-		expect(plugin.server).toBe(server);
-		expect(plugin.setup).toBe(setup);
+		expect(Object.keys(plugin).sort()).toEqual(["id", "setup"]);
 	});
 
 	test("enabled: false registers nothing", async () => {
@@ -277,5 +168,269 @@ describe("commands", () => {
 		await h.commands.get(COMPACT_COMMAND)!.execute({ sessionID: SESSION, prompt: { text: "" }, delivery: "steer" });
 		expect(h.prompts).toHaveLength(1);
 		expect(h.synthetic.at(-1)!.text).toContain("already queued");
+	});
+});
+
+// ---- cases carried over from the OpenCode 1 wiring tests ---------------------------------
+
+const SKILL_FILE = join(SKILLS_DIR, "SKILL.md");
+
+/** `/clm <args>` for a session; returns the posted text. */
+async function status(h: Harness, args = "", sessionID = SESSION): Promise<string> {
+	await h.commands.get(STATUS_COMMAND)!.execute({ sessionID, prompt: { text: args }, delivery: "steer" });
+	return h.synthetic.at(-1)!.text;
+}
+
+/** A `context` request for any session. */
+async function requestAs(h: Harness, sessionID: string, messages: V2Message[]) {
+	const event = {
+		sessionID,
+		agent: "build",
+		model: { providerID: "p", id: "m" },
+		system: [{ type: "text" as const, text: "base" }],
+		messages,
+		tools: {},
+	};
+	await h.hooks.get("context")!(event);
+	return event;
+}
+
+async function afterTool(h: Harness, tool: string, input: Record<string, unknown>, content = "ok\n") {
+	const event = { tool, sessionID: SESSION, id: "call_x", input, status: "completed" as const, result: { content } };
+	await h.hooks.get("tool.execute.after")!(event);
+	return event.result.content;
+}
+
+const pluginLog = (h: Harness) => readFileSync(join(h.directory, "mirrors", "plugin.log"), "utf8");
+const text = (message: V2Message | undefined) => (message?.content ?? []).filter((part) => part.type === "text").map((part) => part.text).join("\n");
+const assistantV2 = (id: string, words: string): V2Message => ({ id, role: "assistant", content: [{ type: "text", text: words }] });
+
+/** Task, one assistant step with two tool calls, then a final answer (fixtures.ts `conversation`). */
+function twoTools(): V2Message[] {
+	return [
+		{ id: "msg_u1", role: "user", content: [{ type: "text", text: "Inspect the repository and report." }] },
+		{
+			id: "msg_a1",
+			role: "assistant",
+			content: [
+				{ type: "text", text: "Looking at files." },
+				{ type: "tool-call", id: "call_1", name: "read", input: {} },
+				{ type: "tool-call", id: "call_2", name: "read", input: {} },
+			],
+		},
+		{ role: "tool", content: [{ type: "tool-result", id: "call_1", name: "read", result: { type: "text", value: `big output\n${"x".repeat(400)}` } }] },
+		{ role: "tool", content: [{ type: "tool-result", id: "call_2", name: "read", result: { type: "text", value: "small output" } }] },
+		assistantV2("msg_a2", "Found what I need."),
+	];
+}
+
+const toolValue = (messages: V2Message[], id: string) =>
+	messages.flatMap((message) => message.content).find((part) => part.type === "tool-result" && part.id === id)?.result?.value;
+
+describe("registration options", () => {
+	test("commands: false and skill: false register nothing", async () => {
+		const h = await load({ commands: false, skill: false });
+		expect(h.commands.size).toBe(0);
+		expect(h.skills).toHaveLength(0);
+	});
+
+	test("an unreadable steering file leaves the plugin running and names the path", async () => {
+		const errors: string[] = [];
+		const original = console.error;
+		console.error = (...args: unknown[]) => void errors.push(args.join(" "));
+		try {
+			const h = await load({ steering: "/nonexistent/brief.md" });
+			expect([...h.hooks.keys()]).toContain("context");
+		} finally {
+			console.error = original;
+		}
+		expect(errors.join("\n")).toContain("/nonexistent/brief.md");
+	});
+});
+
+describe("continuity tools through the plugin", () => {
+	test("annotations go to one store per session and ride as a user-role note", async () => {
+		const h = await load();
+		await request(h, conversation());
+		const id = /^\[\[CTX_TURN [^\n]* role=toolResult id=(\S+) /m.exec(readFileSync(mirrorPath(h), "utf8"))![1]!;
+		const annotate = h.tools.get("clm_annotate")!;
+		const created = await annotate.execute(
+			{ action: "create", source: id, title: "big output", reason: "needed", futureAction: "quote it", retention: "pin" },
+			{ sessionID: SESSION },
+		);
+		const annotationId = /lc-[0-9a-f]+/.exec(created.content)![0];
+		expect(existsSync(join(h.directory, "mirrors", `clm-${SESSION}`, "annotations.jsonl"))).toBe(true);
+
+		const next = await request(h, conversation());
+		const note = next.messages.find((message) => text(message).includes("[CLM CONTINUITY"));
+		expect(note?.role).toBe("user");
+		expect(text(note)).toContain(annotationId);
+		expect(next.messages.indexOf(note!)).toBeGreaterThan(2); // after the conversation
+
+		const recall = h.tools.get("clm_recall")!;
+		expect((await recall.execute({ id: annotationId }, { sessionID: SESSION })).content).toContain("big output");
+		// Another session sees none of it.
+		await expect(recall.execute({ id: annotationId }, { sessionID: "ses_other" })).rejects.toThrow("does not exist");
+	});
+
+	test("session ids with a separator or .. are refused before any file is touched", async () => {
+		const h = await load();
+		const annotate = h.tools.get("clm_annotate")!;
+		for (const bad of ["../x", "a/b", "a\\b", "..", ""]) {
+			expect(() => checkSessionID(bad)).toThrow("CLM refuses session id");
+			await expect(annotate.execute({ action: "list" }, { sessionID: bad })).rejects.toThrow();
+		}
+		expect(checkSessionID("ses_ABC123")).toBe("ses_ABC123");
+		expect(existsSync(join(h.directory, "x"))).toBe(false);
+	});
+});
+
+describe(".agents/skills/clm-context/SKILL.md", () => {
+	const skill = readFileSync(SKILL_FILE, "utf8");
+
+	test("front matter names the skill and its trigger", () => {
+		expect(skill).toStartWith("---\nname: clm-context\ndescription: ");
+		expect(skill).toContain("clm_annotate");
+		expect(skill).toContain("clm_recall");
+		expect(skill).toContain("pi-clm");
+	});
+
+	const python = spawnSync("python3", ["--version"]).status === 0;
+	test.skipIf(!python)("its scripts list headers and apply an edit the plugin accepts", async () => {
+		const scripts = [...skill.matchAll(/```bash\npython3 - "<mirror path>" <<'PY'\n([\s\S]*?)\nPY\n```/g)].map((match) => match[1]!);
+		expect(scripts).toHaveLength(2);
+		const h = await load();
+		const path = mirrorPath(h);
+		await request(h, twoTools());
+		const listing = spawnSync("python3", ["-", path], { input: scripts[0], encoding: "utf8" });
+		expect(listing.status).toBe(0);
+		const rows = listing.stdout.trim().split("\n").map((line) => line.split(" "));
+		expect(rows.map((row) => row[1])).toEqual(["assistant", "toolResult", "toolResult", "assistant"]);
+
+		const edit = scripts[1]!
+			.replace('"<block id>": "[summary: what the command showed, exact values, what it means]"', `"${rows[1]![2]}": "[summary: big output, 400 x]"`)
+			.replace('remove = ["<block id>"]', `remove = ["${rows[3]![2]}"]`);
+		const applied = spawnSync("python3", ["-", path], { input: edit, encoding: "utf8" });
+		expect(applied.stderr).toBe("");
+		expect(await afterTool(h, "bash", { command: `python3 - "${path}" <<'PY'\nopen(p, "w")\nPY` })).toContain("Mirror edit valid");
+		const next = await request(h, [...twoTools(), assistantV2("msg_a3", "Next.")]);
+		expect(text(next.messages.at(-1))).toContain("Applied revision 1");
+		expect(toolValue(next.messages, "call_1")).toBe("[summary: big output, 400 x]");
+		expect(toolValue(next.messages, "call_2")).toBe("small output");
+		expect(next.messages.map((message) => message.id)).not.toContain("msg_a2");
+	});
+});
+
+describe("fail open", () => {
+	test("a throwing transform leaves the request as built and logs the error", async () => {
+		const h = await load();
+		const original = ClmSession.prototype.transform;
+		ClmSession.prototype.transform = () => Promise.reject(new Error("boom"));
+		try {
+			const event = await request(h, conversation());
+			expect(event.messages).toEqual(conversation());
+			expect(pluginLog(h)).toMatch(/error transform failed: boom/);
+		} finally {
+			ClmSession.prototype.transform = original;
+		}
+	});
+
+	test("a throwing receipt leaves the tool output untouched", async () => {
+		const h = await load();
+		await request(h, conversation());
+		const original = ClmSession.prototype.receipt;
+		ClmSession.prototype.receipt = () => {
+			throw new Error("receipt boom");
+		};
+		try {
+			expect(await afterTool(h, "bash", { command: `sed -i x ${mirrorPath(h)}` })).toBe("ok\n");
+		} finally {
+			ClmSession.prototype.receipt = original;
+		}
+		expect(readFileSync(join(h.directory, "mirrors", `clm-${SESSION}`, "events.jsonl"), "utf8")).toContain("receipt boom");
+	});
+
+	test("/clm-compact with a missing template file reports the error instead of failing the command", async () => {
+		const h = await load({ compactPrompt: "/nonexistent/compact.md" });
+		await h.commands.get(COMPACT_COMMAND)!.execute({ sessionID: SESSION, prompt: { text: "now" }, delivery: "steer" });
+		expect(h.synthetic.at(-1)!.text).toContain("[CLM] /clm-compact failed: compactPrompt: cannot read /nonexistent/compact.md");
+		expect(h.prompts).toHaveLength(0);
+		expect(pluginLog(h)).toContain("/clm-compact failed");
+	});
+
+	test("/clm for a refused session id reports the error", async () => {
+		const h = await load();
+		expect(await status(h, "", "../x")).toContain("CLM refuses session id");
+	});
+});
+
+describe("budget-too-small", () => {
+	test("a budget below OpenCode's fixed overhead logs one warning and /clm shows the overhead", async () => {
+		const h = await load({ budget: "12k" });
+		const tokens = (input: number) => ({ input, output: 10, reasoning: 0, cache: { read: 0, write: 0 } });
+		await request(h, conversation());
+		const measured = [...conversation(), assistantV2("msg_a3", "ok")];
+		await h.emit({ type: "session.step.ended", data: { sessionID: SESSION, assistantMessageID: "msg_a3", tokens: tokens(18_000) } });
+		await request(h, measured);
+		await h.emit({ type: "session.step.ended", data: { sessionID: SESSION, assistantMessageID: "msg_a4", tokens: tokens(18_500) } });
+		await request(h, [...measured, assistantV2("msg_a4", "more")]);
+		expect(pluginLog(h).split("\n").filter((line) => line.includes("is too small"))).toHaveLength(1);
+		const shown = await status(h);
+		expect(shown).toContain("fixed overhead (system prompt + tool schemas)");
+		expect(shown).toContain("effective budget");
+		if (typeof h.cleanup === "function") h.cleanup();
+	});
+});
+
+describe("/clm config", () => {
+	const overrides = (h: Harness) => JSON.parse(readFileSync(join(h.directory, "mirrors", `clm-${SESSION}`, "overrides.json"), "utf8"));
+
+	test("prints, shows, changes and resets settings; status lists the changes; on/off write the override", async () => {
+		const h = await load({ budget: "16k" });
+		await request(h, conversation());
+		const page = await status(h, "config");
+		expect(page).toContain("CLM settings for this session");
+		expect(page).toMatch(/Budget +16k/);
+		expect(await status(h, "config Overflow")).toContain("Overflow guard: on — ");
+		expect(await status(h, "config budget 20k")).toContain("CLM Budget: 20k. It applies from the next request.");
+		expect(await status(h, "config guard off")).toContain("CLM Overflow guard: off.");
+		expect(overrides(h)).toEqual({ version: 1, overrides: { budget: 20_000, guard: "off" } });
+		expect(await status(h, "config budget lots")).toContain("[CLM] /clm failed: budget must be a number of tokens");
+		expect(await status(h, "config bogus 1")).toContain('Unknown setting "bogus"');
+		expect(await status(h)).toContain("Changed: budget 20k, guard off");
+
+		expect(await status(h, "off")).toContain("CLM is off");
+		expect(overrides(h).overrides.editing).toBe(false);
+		expect((await request(h, conversation())).messages).toEqual(conversation());
+		expect(await status(h, "on")).toContain("CLM is on");
+		expect(overrides(h).overrides.editing).toBeUndefined();
+
+		expect(await status(h, "config reset")).toContain("reset to the defaults");
+		expect(overrides(h)).toEqual({ version: 1, overrides: {} });
+		expect(await status(h)).not.toContain("Changed:");
+	});
+
+	test("a steering override reaches this session's system prompt", async () => {
+		const h = await load();
+		writeFileSync(join(h.directory, "brief.md"), "BRIEF_TEXT");
+		await request(h, conversation());
+		await status(h, `config steering ${join(h.directory, "brief.md")}`);
+		const system = (event: { system: Array<{ text: string }> }) => event.system.map((part) => part.text).join("\n");
+		expect(system(await requestAs(h, SESSION, conversation()))).toContain("BRIEF_TEXT");
+		expect(system(await requestAs(h, "ses_other", conversation()))).not.toContain("BRIEF_TEXT");
+	});
+});
+
+describe("/clm pages as text", () => {
+	test("overview, input, edits and settings print the panel page; no argument keeps the status", async () => {
+		const h = await load({ budget: "16k" });
+		await request(h, conversation());
+		const overview = await status(h, "overview");
+		expect(overview).toContain("CLM overview · r0");
+		expect(overview).toContain("Context size · 1 request");
+		expect(await status(h, "input")).toContain("Current input");
+		expect(await status(h, "edits")).toContain("CLM edits");
+		expect(await status(h, "Settings")).toMatch(/Budget +16k/);
+		expect(await status(h)).toContain(`CLM status for session ${SESSION}`);
 	});
 });

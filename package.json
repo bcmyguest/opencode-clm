@@ -23,13 +23,10 @@
   ],
   "main": "./index.ts",
   "exports": {
-    ".": "./index.ts",
-    "./server": "./index.ts",
-    "./tui": "./tui.ts"
+    ".": "./index.ts"
   },
   "files": [
     "index.ts",
-    "tui.ts",
     "src/**/*.ts",
     ".agents/skills/clm-context/**",
     "steering/**",
@@ -40,7 +37,7 @@
   ],
   "engines": {
     "bun": ">=1.2",
-    "opencode": ">=1.18"
+    "opencode": ">=2.1"
   },
   "publishConfig": {
     "access": "public"
@@ -52,22 +49,11 @@
     "test:e2e": "OPENCODE_CLM_E2E=1 bun test test/e2e"
   },
   "dependencies": {
-    "@opencode-ai/plugin": "^1.19.3"
-  },
-  "peerDependencies": {
-    "@opentui/core": ">=0.4.5"
-  },
-  "peerDependenciesMeta": {
-    "@opentui/core": {
-      "optional": true
-    }
+    "zod": "^4.1.8"
   },
   "devDependencies": {
-    "@opentui/core": "0.7.0",
-    "@opentui/keymap": "0.7.0",
-    "@opentui/solid": "0.7.0",
+    "@opencode/plugin": "2.5.0",
     "@types/bun": "1.4.4",
-    "@xterm/headless": "6.0.0",
     "typescript": "7.0.2"
   }
 }

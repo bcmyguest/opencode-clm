@@ -353,8 +353,8 @@ export class ClmSession {
 
 	/**
 	 * Re-read overrides.json when it changed (stat: mtime, size, inode) and activate it.
-	 * Runs before every request and every `/clm` command, so a change written by the TUI or
-	 * the server's `/clm config` applies from the next request. Invalid keys are dropped; a
+	 * Runs before every request and every `/clm` command, so a change written by `/clm config`
+	 * applies from the next request. Invalid keys are dropped; a
 	 * set that does not resolve falls back to the base settings; a steering document that
 	 * does not load leaves the session protocol-only. Each case is kept in `settingsWarning`.
 	 * `force` re-reads even when the file looks unchanged.
@@ -383,7 +383,7 @@ export class ClmSession {
 			staged = stageSettings(this.baseSettings, {}, { strict: false, loaded: this.baseSteering });
 		}
 		// Only warnings about saved settings toast here. The base steering document failing
-		// again (no override names another path) already toasted once at load (index.ts).
+		// again (no override names another path) was already logged once at load (src/v2.ts).
 		const alerting = [...warnings];
 		if (staged.steeringError) {
 			const warning = `steering document not loaded: ${staged.steeringError}`;
@@ -1116,7 +1116,7 @@ export class ClmSession {
 			await this.log({ event: "annotations-unreadable", origin: origin.sessionID, error: describe(error) });
 		}
 		// Without a mirror the origin's directory is usually out of reach too: fall back to the
-		// set the origin kept in OpenCode's metadata, which the fork cloned (index.ts).
+		// set the origin kept in OpenCode's metadata, which the fork cloned (src/host.ts).
 		if (annotations.length === 0) annotations = this.forkPersisted ?? [];
 		this.forkPersisted = undefined;
 		if (annotations.length === 0) return;

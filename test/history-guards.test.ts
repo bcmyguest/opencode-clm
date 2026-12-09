@@ -4,14 +4,12 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import type { Hooks, PluginInput } from "@opencode-ai/plugin";
-
-import { server } from "../index.ts";
 import { ClmSession } from "../src/clm.ts";
 import { HISTORY_DIR, loadHistory, type HistoryEntry } from "../src/history.ts";
 import type { OcMessage } from "../src/opencode.ts";
 import { assistant, conversation, SESSION, settings, tempDir, toolOutput, user } from "./fixtures.ts";
 import { blockId, replaceBody } from "./helpers.ts";
+import { loadSession, ocToV2 } from "./v2-session.ts";
 
 const eventsOf = (directory: string) => {
 	const path = join(directory, "events.jsonl");
@@ -92,39 +90,20 @@ describe("restore guards", () => {
 });
 
 describe("stamp guards and errors", () => {
-	async function load(client: { get(): Promise<unknown>; update?(options: unknown): Promise<unknown> }) {
-		const directory = tempDir("clm-plugin-");
-		const updates: unknown[] = [];
-		const input = {
-			directory,
-			worktree: directory,
-			client: {
-				tui: { showToast: async () => undefined },
-				app: { log: async () => undefined },
-				session: {
-					get: client.get,
-					update: async (options: unknown) => {
-						updates.push(options);
-						return client.update ? client.update(options) : { data: {} };
-					},
-				},
-			},
-		} as unknown as PluginInput;
-		const mirror = join(directory, "mirrors");
-		const hooks: Hooks = await server(input, { mirrorDir: mirror });
-		const transform = (messages: OcMessage[]) => hooks["experimental.chat.messages.transform"]!({}, { messages } as never);
-		return { updates, transform, sessionDir: join(mirror, `clm-${SESSION}`) };
+	async function load(session: Parameters<typeof loadSession>[0]) {
+		const h = await loadSession(session);
+		return { ...h, transform: (messages: OcMessage[]) => h.transform(ocToV2(messages)), sessionDir: join(h.mirrorDir, `clm-${SESSION}`) };
 	}
 
 	test("a child (subagent) session is not stamped", async () => {
-		const h = await load({ get: async () => ({ data: { id: SESSION, parentID: "ses_parent", metadata: {} } }) });
+		const h = await load({ get: async () => ({ id: SESSION, parentID: "ses_parent", metadata: {} }) });
 		await h.transform(conversation());
 		expect(h.updates).toEqual([]);
 	});
 
 	test("a session with CLM off is not stamped until CLM is turned on", async () => {
 		let gets = 0;
-		const h = await load({ get: async () => { gets++; return { data: { id: SESSION } }; } });
+		const h = await load({ get: async () => { gets++; return { id: SESSION }; } });
 		mkdirSync(h.sessionDir, { recursive: true });
 		writeFileSync(join(h.sessionDir, "overrides.json"), JSON.stringify({ version: 1, overrides: { editing: false } }));
 		await h.transform(conversation());
@@ -134,19 +113,19 @@ describe("stamp guards and errors", () => {
 		expect([gets, h.updates.length]).toEqual([1, 1]);
 	});
 
-	test("a failed GET or PATCH is logged as stamp-error and the request goes on", async () => {
-		const failedGet = await load({ get: async () => ({ error: { name: "NotFoundError" } }) });
+	test("a failed GET or update is logged as stamp-error and the request goes on", async () => {
+		const failedGet = await load({ get: async () => { throw new Error("NotFoundError"); } });
 		await failedGet.transform(conversation());
 		expect(failedGet.updates).toEqual([]);
 		expect(eventsOf(failedGet.sessionDir).find((event) => event.event === "stamp-error")).toMatchObject({ stage: "get" });
 		expect(eventsOf(failedGet.sessionDir).some((event) => event.event === "request")).toBe(true);
 
-		const thrownUpdate = await load({ get: async () => ({ data: { id: SESSION } }), update: async () => { throw new Error("offline"); } });
+		const missing = await load({ get: async () => undefined });
+		await missing.transform(conversation());
+		expect(eventsOf(missing.sessionDir).find((event) => event.event === "stamp-error")).toMatchObject({ stage: "get" });
+
+		const thrownUpdate = await load({ get: async () => ({ id: SESSION }), update: async () => { throw new Error("offline"); } });
 		await thrownUpdate.transform(conversation());
 		expect(eventsOf(thrownUpdate.sessionDir).find((event) => event.event === "stamp-error")).toMatchObject({ stage: "update", error: "offline" });
-
-		const refusedUpdate = await load({ get: async () => ({ data: { id: SESSION } }), update: async () => ({ error: { name: "BadRequest" } }) });
-		await refusedUpdate.transform(conversation());
-		expect(eventsOf(refusedUpdate.sessionDir).find((event) => event.event === "stamp-error")).toMatchObject({ stage: "update" });
 	});
 });

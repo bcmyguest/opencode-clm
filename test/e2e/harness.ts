@@ -1,13 +1,14 @@
 /**
- * Harness for the integration tests: real `opencode` (OPENCODE_BIN, default `opencode`)
+ * Harness for the integration tests: real `opencode` 2.x (OPENCODE_BIN, default `opencode`)
  * in temp HOME/XDG directories against the scripted mock in mock-server.ts.
  *
- * Shared across cases (created once per test process): HOME (npm cache) and
- * XDG_CONFIG_HOME / XDG_CACHE_HOME. opencode npm-installs `@opencode-ai/plugin` into
- * `$XDG_CONFIG_HOME/opencode/node_modules` on first start; later cases reuse it. Nothing
- * case-specific lives there: each case's opencode.json sits in its own project directory.
- * Per case: project dir, XDG_DATA_HOME (session database), XDG_STATE_HOME, mirror dir,
- * mock server.
+ * `opencode run` goes with `--standalone`: a private server per process instead of the
+ * shared background service, so each case keeps its own config, data dir and server logs
+ * (`--print-logs` prints server logs only with `--standalone`). The plugin loads from this
+ * checkout by `file://` URL; OpenCode 2 needs no npm install for it, so the suite runs offline.
+ * Shared across cases (created once per test process): HOME and XDG_CONFIG_HOME /
+ * XDG_CACHE_HOME. Per case: project dir (its opencode.json), XDG_DATA_HOME (session
+ * database), XDG_STATE_HOME, mirror dir, mock server.
  */
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -64,26 +65,46 @@ export interface CaseOptions {
 	config?: Record<string, unknown>;
 	/** Model limits for the mock model. */
 	limit?: { context: number; output: number };
-	/** Leave OpenCode's auto-compaction on (it is off by default here). */
+	/** Leave OpenCode's auto-compaction on (`compaction.auto: false` by default here). */
 	autocompact?: boolean;
 	/** Omit the plugin from opencode.json (control runs). */
 	withoutPlugin?: boolean;
-	/**
-	 * Name the mirror dir only in the server processes' CLM_MIRROR_DIR, not in the plugin
-	 * options, so a TUI with its own CLM_MIRROR_DIR resolves a different, absent directory
-	 * (attach tests). `inside`: `<project>/.opencode/clm-server`, readable through OpenCode's
-	 * file API; `outside`: the usual per-case mirror dir outside the project.
-	 */
+	/** Give the server its mirror via CLM_MIRROR_DIR instead of plugin options (attach cases): inside or outside the project. */
 	mirrorViaServerEnv?: "inside" | "outside";
 }
 
-/** A running `opencode serve`. */
+/**
+ * Mock model limits unless a case sets its own. OpenCode 2's system prompt and tool schemas
+ * take about 6,400 estimated tokens, so a 32k window leaves the plugin's `auto` budget too
+ * little room for them.
+ */
+export const DEFAULT_LIMIT = { context: 128_000, output: 2_048 };
+
+/** Basic-auth password of every `opencode serve` the harness starts (OPENCODE_SERVER_PASSWORD). */
+const SERVER_PASSWORD = "clm-e2e";
+
 /** A running `opencode serve` (Case.serve). */
 export interface Served {
 	url: string;
 	stop(): void;
+	/** The server's stderr so far (its logs). */
+	stderr(): string;
 	/** JSON request against the server, scoped to the case's project directory. */
 	request(method: string, path: string, body?: unknown): Promise<any>;
+	/** A new session in the case's project (`POST /api/session`); resolves to its id. */
+	session(): Promise<string>;
+	/** Sends a prompt and waits until the session is idle again; resolves to the user message id. */
+	prompt(sessionID: string, text: string): Promise<string>;
+	/** Runs a slash command (`POST /api/session/:id/command`) and waits until the session is idle. */
+	command(sessionID: string, name: string, text?: string): Promise<void>;
+	/** Pending inbox items: synthetic messages posted with `resume: false` wait here for the next turn. */
+	inbox(sessionID: string): Promise<InboxItem[]>;
+}
+
+export interface InboxItem {
+	id: string;
+	type: string;
+	payload: { text?: string; description?: string };
 }
 
 export class Case {
@@ -109,24 +130,27 @@ export class Case {
 
 	private writeConfig(): void {
 		const o = this.options;
-		const config = {
+		const config: Record<string, unknown> = {
 			$schema: "https://opencode.ai/config.json",
 			model: `mock/${MODEL_ID}`,
 			small_model: `mock/${MODEL_ID}`,
 			autoupdate: false,
 			share: "disabled",
-			permission: { bash: "allow", edit: "allow", external_directory: "allow" },
+			permission: { shell: "allow", edit: "allow", external_directory: "allow" },
 			provider: {
 				mock: {
 					npm: "@ai-sdk/openai-compatible",
 					name: "CLM e2e mock",
 					options: { baseURL: this.mock.url, apiKey: "e2e" },
-					models: { [MODEL_ID]: { name: "mock", tool_call: true, limit: o.limit ?? { context: 32000, output: 2048 } } },
+					models: { [MODEL_ID]: { name: "mock", tool_call: true, limit: o.limit ?? DEFAULT_LIMIT } },
 				},
 			},
-			...(o.withoutPlugin ? {} : { plugin: [[PLUGIN, { ...(o.mirrorViaServerEnv ? {} : { mirrorDir: this.mirror }), ...(o.plugin ?? {}) }]] }),
+			...(o.withoutPlugin ? {} : { plugins: [{ package: PLUGIN, options: { ...(o.mirrorViaServerEnv ? {} : { mirrorDir: this.mirror }), ...(o.plugin ?? {}) } }] }),
 			...(o.config ?? {}),
 		};
+		// OpenCode 2 has no env switch for auto-compaction; the config sets it.
+		const compaction = (config.compaction ?? {}) as Record<string, unknown>;
+		config.compaction = { ...compaction, auto: o.autocompact === true };
 		writeFileSync(join(this.project, "opencode.json"), JSON.stringify(config, null, 2));
 	}
 
@@ -134,7 +158,7 @@ export class Case {
 		const s = shared();
 		const env: Record<string, string> = {
 			PATH: process.env.PATH ?? "/usr/bin:/bin",
-			// Network settings for opencode's npm install of @opencode-ai/plugin.
+			// Network settings, passed through in case opencode fetches anything.
 			...Object.fromEntries(
 				["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "NPM_CONFIG_REGISTRY", "npm_config_registry"]
 					.flatMap((name) => (process.env[name] ? [[name, process.env[name]!]] : [])),
@@ -147,14 +171,9 @@ export class Case {
 			TERM: "dumb",
 			OPENCODE_DISABLE_AUTOUPDATE: "1",
 			OPENCODE_DISABLE_MODELS_FETCH: "1",
-			OPENCODE_DISABLE_DEFAULT_PLUGINS: "1",
-			OPENCODE_DISABLE_LSP_DOWNLOAD: "1",
-			OPENCODE_DISABLE_SHARE: "1",
 			OPENCODE_DISABLE_CLAUDE_CODE: "1",
-			OPENCODE_DISABLE_EXTERNAL_SKILLS: "1",
+			OPENCODE_SERVER_PASSWORD: SERVER_PASSWORD,
 		};
-		// The env flag overrides the config, so it is set only when compaction must stay off.
-		if (!this.options.autocompact) env.OPENCODE_DISABLE_AUTOCOMPACT = "1";
 		if (this.options.mirrorViaServerEnv) env.CLM_MIRROR_DIR = this.mirror;
 		return env;
 	}
@@ -221,7 +240,16 @@ export class Case {
 			}
 		};
 		servers.push(stop);
-		void new Response(child.stderr).text().catch(() => undefined);
+		let stderr = "";
+		void (async () => {
+			const reader = child.stderr.getReader();
+			const errors = new TextDecoder();
+			for (;;) {
+				const chunk = await reader.read().catch(() => ({ done: true, value: undefined }));
+				if (chunk.done) break;
+				stderr += errors.decode(chunk.value);
+			}
+		})();
 		const decoder = new TextDecoder();
 		let output = "";
 		// One read loop for the server's life: it finds the URL, then keeps the pipe drained.
@@ -232,7 +260,7 @@ export class Case {
 					const chunk = await reader.read().catch(() => ({ done: true, value: undefined }));
 					if (chunk.done) break;
 					output += decoder.decode(chunk.value);
-					const match = output.match(/listening on (http:\/\/\S+)/);
+					const match = output.match(/[Ll]istening on (http:\/\/\S+)/);
 					if (match) resolve(match[1]);
 				}
 				resolve(undefined);
@@ -240,15 +268,20 @@ export class Case {
 		});
 		const found = await Promise.race([url, Bun.sleep(RUN_TIMEOUT_MS).then(() => undefined)]);
 		const project = this.project;
-		if (found) return {
+		if (!found) {
+			stop();
+			throw new Error(`e2e ${this.name}: opencode serve did not start; stdout:\n${output.slice(-2000)}`);
+		}
+		const served: Served = {
 			url: found,
 			stop,
+			stderr: () => stderr,
 			async request(method: string, path: string, body?: unknown): Promise<any> {
 				const url = new URL(path, found);
-				url.searchParams.set("directory", project);
+				url.searchParams.set("location[directory]", project);
 				const response = await fetch(url, {
 					method,
-					headers: { "content-type": "application/json" },
+					headers: { "content-type": "application/json", authorization: `Basic ${btoa(`opencode:${SERVER_PASSWORD}`)}` },
 					...(body === undefined ? {} : { body: JSON.stringify(body) }),
 					signal: AbortSignal.timeout(RUN_TIMEOUT_MS),
 				});
@@ -256,18 +289,38 @@ export class Case {
 				if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${text.slice(0, 500)}`);
 				return text ? JSON.parse(text) : undefined;
 			},
+			async session() {
+				return (await served.request("POST", "/api/session", { location: { directory: project } })).data.id;
+			},
+			async prompt(sessionID, text) {
+				const sent = await served.request("POST", `/api/session/${sessionID}/prompt`, { text });
+				await served.request("POST", `/api/experimental/session/${sessionID}/wait`);
+				return sent.data.id;
+			},
+			async command(sessionID, name, text = "") {
+				await served.request("POST", `/api/session/${sessionID}/command`, { name, text });
+				await served.request("POST", `/api/experimental/session/${sessionID}/wait`);
+			},
+			async inbox(sessionID) {
+				return (await served.request("GET", `/api/session/${sessionID}/inbox`)).data;
+			},
 		};
-		stop();
-		throw new Error(`e2e ${this.name}: opencode serve did not start; stdout:\n${output.slice(-2000)}`);
+		// The instance loads its plugins after the first request; until then the lists are empty.
+		const deadline = Date.now() + 30_000;
+		while ((await served.request("GET", "/api/plugin")).data.length === 0) {
+			if (Date.now() > deadline) throw new Error(`e2e ${this.name}: opencode serve listed no plugins within 30 s`);
+			await Bun.sleep(100);
+		}
+		return served;
 	}
 
 	/**
-	 * `opencode run --model mock/... --print-logs <args>`. Fails with the reason and stderr
+	 * `opencode run --standalone --model mock/... --print-logs <args>`. Fails with the reason and stderr
 	 * tail when no request carried the CLM system prompt, or when opencode did not exit 0.
 	 */
 	async run(args: string[], options: { expectMain?: boolean } = {}): Promise<RunResult> {
 		const before = this.mock.main().length;
-		const result = await this.exec(["run", "--model", `mock/${MODEL_ID}`, "--print-logs", ...args]);
+		const result = await this.exec(["run", "--standalone", "--model", `mock/${MODEL_ID}`, "--print-logs", ...args]);
 		this.runs.push(result);
 		const how = result.timedOut ? `timed out after ${RUN_TIMEOUT_MS / 1000}s` : `exited ${result.code}`;
 		if ((options.expectMain ?? true) && this.mock.main().length === before) {
@@ -276,11 +329,11 @@ export class Case {
 				? `opencode ${how}; no request carried the CLM system prompt: the plugin did not load or did not run`
 				: `opencode ${how} without calling the mock`;
 			const network = /ENOTFOUND|EAI_AGAIN|ECONNREFUSED|registry\.npmjs|npm (ERR|install)|bun (add|install)|network/i.test(result.stderr);
-			console.warn(`E2E FAILURE (${this.name}): ${reason}${network ? " (the npm install of @opencode-ai/plugin may lack network)" : ""}\n${result.stderr.slice(-3000)}`);
+			console.warn(`E2E FAILURE (${this.name}): ${reason}${network ? " (network errors in stderr)" : ""}\n${problems(result.stderr).slice(-3000)}`);
 			throw new Error(`e2e ${this.name}: ${reason}`);
 		}
 		if (result.timedOut || result.code !== 0) {
-			console.warn(`opencode stderr tail (${this.name}):\n${result.stderr.slice(-4000)}`);
+			console.warn(`opencode stderr tail (${this.name}):\n${problems(result.stderr).slice(-4000)}`);
 			throw new Error(`e2e ${this.name}: opencode ${how}`);
 		}
 		return result;
@@ -315,6 +368,11 @@ export class Case {
 	mirrorText(): string {
 		return readFileSync(join(this.sessionDir(), "LIVE_CONTEXT.md"), "utf8");
 	}
+}
+
+/** `stderr` without opencode's INFO and DEBUG log lines. */
+export function problems(stderr: string): string {
+	return stderr.split("\n").filter((line) => !/^timestamp=\S+ level=(INFO|DEBUG) /.test(line)).join("\n");
 }
 
 // ---- request inspection ----------------------------------------------------------------

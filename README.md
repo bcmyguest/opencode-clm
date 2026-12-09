@@ -24,69 +24,42 @@ codebase](https://github.com/facebookresearch/context-language-models).
 
 ## Install
 
+Requires OpenCode 2.1 or later.
+
 ```sh
-opencode plugin opencode-clm        # this project: .opencode/opencode.json and .opencode/tui.json
-opencode plugin -g opencode-clm     # global: opencode.json(c) and tui.json in ~/.config/opencode
+opencode plugin opencode-clm        # this project
+opencode plugin -g opencode-clm     # global: ~/.config/opencode
 ```
 
-The package holds two plugins: the server plugin (`index.ts`: mirror, edits, budget,
-`/clm`, `/clm-compact`) and the TUI plugin (`tui.ts`: the `/clm` panel). Install both:
-without the TUI plugin there is no panel, and each `/clm` command costs a model turn.
-`opencode plugin` writes the spec to both files. By hand, add it to both `plugin` lists;
-options go on the `opencode.json` entry only, and the TUI plugin reads them from there:
-
-```jsonc
-// opencode.json
-{ "plugin": [["opencode-clm", { "budget": "64k" }]] }
-// tui.json
-{ "plugin": ["opencode-clm"] }
-```
-
-### OpenCode 2
-
-The same package runs on OpenCode 2 (2.1+): its default export carries both entry points,
-`server` for OpenCode 1 and `id` + `setup` for OpenCode 2, as ponytail and superpowers do.
-Add it to the server config only (`"plugins"`, or the OpenCode 1 `"plugin"` list that
-OpenCode 2 migrates); options are the same:
+By hand, add it to the `plugins` list of `opencode.json`; options go on the entry:
 
 ```jsonc
 // opencode.json
 { "plugins": [{ "package": "opencode-clm", "options": { "budget": "64k" } }] }
 ```
 
-On OpenCode 2, `/clm` never costs a model turn: its reply is posted to the session and
-shown at once (the model reads it at its next turn). It works the same over ACP (editors such as Zed or Devin list
-`/clm` and `/clm-compact`). Compaction behaves as in the paper (`compaction: auto`): OpenCode 2
-compacts on its own at about 85% of the model window, so CLM keeps its budget below that
-point and OpenCode only steps in when the provider rejects a request as too long.
+`/clm` never costs a model turn: its reply is posted to the session and shown at once (the
+model reads it at its next turn). It works the same over ACP (editors such as Zed or Devin
+list `/clm` and `/clm-compact`). Compaction behaves as in the paper (`compaction: auto`):
+OpenCode compacts on its own at about 85% of the model window, so CLM keeps its budget below
+that point and OpenCode only steps in when the provider rejects a request as too long.
 `compaction: on` lets OpenCode compact at its threshold; `off` is not possible from a plugin
-(set `"compaction": { "auto": false }` in opencode.json). Not available there yet: the `/clm`
-TUI panel and toasts (warnings, errors and OpenCode's compactions go to
-`<mirrorDir>/plugin.log`; `/clm status` shows the last compaction).
+(set `"compaction": { "auto": false }` in opencode.json). In the TUI, `/clm` opens an
+interactive panel with the same four pages, and typed `/clm …` lines run in the TUI without
+a model turn. The server plugin has no toasts: warnings, errors and OpenCode's compactions go
+to `<mirrorDir>/plugin.log`, and `/clm status` shows the last compaction.
 
 ## Quick start
 
 | command | what it does |
 |---------|--------------|
-| `/clm` | open the panel: **overview** (context size per request + every accepted edit) <br><img src="https://raw.githubusercontent.com/bcmyguest/opencode-clm/main/.github/images/overview.png" alt="The overview page: context size per request, with the requests after which the model edited its context" width="720"> <br> **input** (what the next request contains) · **edits** (per-revision side-by-side diff) <br><img src="https://raw.githubusercontent.com/bcmyguest/opencode-clm/main/.github/images/edits.png" alt="The edits page: a tool result before and after the model shortened it" width="720"> |
-| `/clm overview` / `input` / `edits` / `settings` | open the panel on that page (`timeline` and `edit` also work); without the TUI plugin, print it as text |
-| `/clm status` | a toast: on or off, revision, last request size, budget, fixed overhead, last outcome; `mode notices-only` when set |
-| `/clm config` | open **settings**; `/clm config <setting> <value>` changes one, `/clm config reset` drops this session's changes <br><img src="https://raw.githubusercontent.com/bcmyguest/opencode-clm/main/.github/images/settings.png" alt="The settings page: sizes, files, and every setting" width="720"> |
+| `/clm` / `/clm status` | on or off, revision, last request size, budget, fixed overhead, last outcome; `mode notices-only` when set |
+| `/clm overview` / `input` / `edits` / `settings` | print that page as text: **overview** (context size per request + every accepted edit), **input** (what the next request contains), **edits** (per-revision diff), **settings** (`timeline` and `edit` also work) |
+| `/clm config` | print the settings; `/clm config <setting> <value>` changes one, `/clm config reset` drops this session's changes |
 | `/clm-compact [instructions]` | ask the model to compact its own context now; anything you add (e.g. what to keep) is passed along. The result shows on the **edits** page |
 | `/clm on` / `off` / `reset` / `path` | enable, use raw context, discard the accepted revision, show the mirror's path |
 | `/clm budget [value]` | show or change the budget, the same as `/clm config budget`: a share of the model window (default `50%`), tokens (`64k`), or `window` |
 | `/clm config mode notices-only` | keep the budget notices, reminders and overflow guard but take away editing: no mirror, no protocol prompt, raw history. For comparing "telling the model its budget" with "letting it edit"; `/clm config mode edit` switches back |
-
-With the TUI plugin, typed `/clm …` lines run in the TUI and cost no model turn, and Tab
-completes their subcommands, setting names and values;
-`/clm reset` is handed to the server plugin, also without a turn. The right of the
-session prompt shows `clm <size> / <budget> · r<revision>` (`~` before the size marks an
-estimate the provider has not confirmed; `clm off · r<revision>` while CLM is off;
-`clm notices-only <size> / <budget> · r<revision>` in notices-only mode).
-
-In the panel: `1–4` or `Tab` switch pages, `← →` step through the overview's markers or
-the edits page's revisions, `z` zooms the chart, `Enter` opens the selection, `r`
-reloads, `q` closes.
 
 ## Benchmarks
 
@@ -151,7 +124,7 @@ If you use opencode-clm in your research, please cite
 
 - [pi-clm](https://github.com/lolipopshock/pi-clm) 1.0.0 (MIT, Copyright 2026 Emanuel
   Casco): the design and most of the code derive from it, the `/clm` panel included, and
-  most model-facing text is adapted from it. [NOTICE](NOTICE) lists the files.
+  most model-facing text is adapted from it. Releases up to 0.5.0 also ran on OpenCode 1 with a TUI panel. [NOTICE](NOTICE) lists the files.
 - [facebookresearch/context-language-models](https://github.com/facebookresearch/context-language-models)
   (CC BY-NC 4.0): this package copies no text from it; the `fit` / `shrink` edit gate and
   the default 25/50/75% reminder steps follow its harness design. This package is not

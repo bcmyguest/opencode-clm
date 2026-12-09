@@ -63,33 +63,27 @@ An optional observation cap (off by default) also trims each tool result in the 
 context to a set number of characters.
 
 OpenCode's compaction summarizes the raw history with a separate model call; the
-`compaction` setting (`/clm config compaction off`) turns its automatic compaction off. If
-OpenCode compacts anyway, opencode-clm hands it the edited context, asks the summary to
+`compaction` setting's default, `auto`, keeps requests below OpenCode's threshold, so it
+compacts only after a provider overflow (set `"compaction": { "auto": false }` in
+opencode.json to turn it off). If OpenCode compacts, opencode-clm hands it the edited context, asks the summary to
 carry pinned and continuity annotations verbatim, and rebases its revisions on the summary.
 `/clm-compact [instructions]` instead asks the model to compact by editing its mirror, with
 a fixed prompt you can replace.
 
-## The panel
+## The `/clm` pages
 
-`/clm` opens the panel (with the TUI plugin); `/clm overview|input|edits|settings` opens a
-page directly (without the TUI plugin it prints the page as text). `1–4` or `Tab` switch
-pages, `r` reloads, `q` or `Esc` closes.
+`/clm overview|input|edits|settings` prints a page as text in the session; the reply costs
+no model turn. In the TUI, `/clm` opens the same pages as an interactive panel (`tui.ts`);
+`/clm <page>` opens it on that page, and other typed `/clm …` lines run in the TUI.
 
 - **overview** — context size per request, the budget, and a marker for each accepted or
-  rejected edit, reset and compaction. It opens on the latest request; `← →` step through
-  the markers and back to now; `z` cycles the x axis between **all** (the whole history
-  fitted into the width, the default), **detail** (one column per request, panning) and
-  **turns** (one column per user turn); `Enter` opens an accepted edit in **edits** (or,
-  at now, the current input).
+  rejected edit, reset and compaction.
 - **input** — how much of the raw transcript the next request carries, and the effective
   message list.
-- **edits** — per revision, every message before and after. `Enter` expands a message
-  into a side-by-side diff (one column below 60 columns), `a` expands all, `↑ ↓` scroll,
-  `← →` switch revisions.
-- **settings** — sizes and files above the settings list; `↑ ↓` select and `Enter`
-  changes a setting (cycles its choices, or asks for a value). Changes are saved to the
-  session's `overrides.json` and apply from the next request; see
-  [configuration.md](configuration.md).
+- **edits** — per revision, every message before and after.
+- **settings** — sizes and files above the settings list. `/clm config <setting> <value>`
+  changes a setting; changes are saved to the session's `overrides.json` and apply from
+  the next request; see [configuration.md](configuration.md).
 
 ## Model and server support
 
@@ -119,5 +113,5 @@ history.
 
 [architecture.md](architecture.md) describes the system as implemented: the request
 lifecycle, the mirror format, validation, persistence and compaction, the budget, the
-overflow guard, settings, the panel, storage, the module map, and the design notes and
+overflow guard, settings, the `/clm` pages, storage, the module map, and the design notes and
 known limitations.

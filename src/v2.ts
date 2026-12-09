@@ -1,54 +1,51 @@
 /**
- * OpenCode 2 entry point (`setup`): the same CLM behaviour as `server` in index.ts, wired to
- * OpenCode 2's plugin API (packages/plugin/src/promise, 2.1.1). One default export serves both
- * hosts: OpenCode 2 reads `id` + `setup`, OpenCode 1 calls `server`.
+ * The plugin's `setup`, wired to OpenCode 2's plugin API (`@opencode/plugin`, packages/plugin/src/promise).
  *
  * Hook mapping, checked against OpenCode 2.1.1:
- * - `session.hook("context")` replaces OpenCode 1's `experimental.chat.messages.transform`,
- *   `experimental.chat.system.transform` and `tool.definition`: one event carries the system
- *   parts, the provider-level messages (src/opencode-v2.ts converts them) and the tool
- *   definitions. It fires for the agent loop only; titles and other helper requests have
- *   their own hooks, so no helper-prompt sniffing is needed.
- * - `session.hook("compaction")` replaces `experimental.session.compacting` and the
- *   compaction's own messages transform: the pending edit is committed, the accepted revision
+ * - `session.hook("context")` carries the system parts, the provider-level messages
+ *   (src/opencode-v2.ts converts them) and the tool definitions in one event. It fires for
+ *   the agent loop only; titles and other helper requests have their own hooks.
+ * - `session.hook("compaction")`: the pending edit is committed, the accepted revision
  *   applied to the history being summarized, and the annotations go in as a system part.
  * - Commands registered through `command.transform` run plugin code instead of sending a
  *   template. Their text is posted with `session.synthetic` and `resume: false`: shown at
- *   once, with no model turn (the model reads it at its next turn, as it reads OpenCode 1's
- *   relay). The `description` is what makes OpenCode 2 draw the message at all.
- * - `tool.hook("execute.after")` replaces `tool.execute.after`.
+ *   once, with no model turn (the model reads it at its next turn). The `description` is
+ *   what makes OpenCode 2 draw the message at all.
+ * - `tool.hook("execute.before")` enforces `one-tool`; `tool.hook("execute.after")` adds
+ *   mirror receipts and the size trailer.
  * - Events come from `event.subscribe`: `session.step.ended` carries the provider's token
- *   count (OpenCode 1 kept it on the message), `session.compaction.ended` marks a compaction.
+ *   count, `session.compaction.ended` marks a compaction.
  *
  * The `compaction` setting: OpenCode 2's compaction settings are internal, so `auto` (pi-clm's
  * and the paper's default) is had by keeping the budget under OpenCode's threshold (`prepare`)
  * instead of by switching OpenCode's compaction off per request; `on` leaves the threshold in
- * play; `off` cannot be done by a plugin and is logged. No toasts (server plugins have no TUI
- * channel): problems and OpenCode's compactions go to `<mirrorDir>/plugin.log`, compactions
- * also to `/clm status`. No TUI panel.
+ * play; `off` cannot be done by a plugin and is logged. Server plugins have no toasts: problems
+ * and OpenCode's compactions go to `<mirrorDir>/plugin.log`, compactions also to `/clm status`.
+ * No TUI panel.
  */
 import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { tool } from "@opencode-ai/plugin";
+import { z } from "zod";
 
-import { ClmSession } from "./clm.ts";
+import { ClmSession, pinnedCount } from "./clm.ts";
 import { COMPACT_COMMAND, STATUS_COMMAND } from "./commands.ts";
 import { oneToolText, ToolCallCounter } from "./compaction.ts";
 import { annotateArgs, ANNOTATE_DESCRIPTION, ANNOTATE_TOOL, continuityTools, recallArgs, RECALL_DESCRIPTION, RECALL_TOOL } from "./continuity.ts";
 import { checkSessionID, createHost, describe, type SessionRecord, type ToastVariant } from "./host.ts";
+import { flatten } from "./opencode.ts";
 import { fromV2, toV2, type V2Message, type V2Tokens } from "./opencode-v2.ts";
 import { systemGuidance } from "./presentation.ts";
 import { resolveSettings, SKILLS_DIR } from "./settings.ts";
 import { loadSteeringDocument, steeringPromptSection, type SteeringDocument } from "./steering.ts";
 
-const PLUGIN_ID = "opencode-clm";
+export const PLUGIN_ID = "opencode-clm";
 
 /** Longest description OpenCode 2's desktop draws (1024, kept under it with the ellipsis). */
 const DESCRIPTION_MAX = 1000;
 
-// Structural types for the parts of OpenCode 2's plugin context this module uses; the
-// `@opencode/plugin` package is not a dependency (OpenCode 1 installs do not have it).
+// Structural types for the parts of OpenCode 2's plugin context (`Plugin.Context` in
+// `@opencode/plugin`) this module uses, so tests can build a context by hand.
 type Registration = { dispose(): Promise<void> };
 interface ContextEvent {
 	readonly sessionID: string;
@@ -73,7 +70,7 @@ type ToolAfter = {
 interface CommandInvocation {
 	readonly sessionID: string;
 	readonly prompt: { text: string; [key: string]: unknown };
-	readonly delivery: string;
+	readonly delivery: "queue" | "steer";
 }
 interface V2Session {
 	readonly sessionID: string;
@@ -85,7 +82,7 @@ export interface V2Context {
 		get(input: { sessionID: string }): Promise<any>;
 		update(input: { sessionID: string; metadata?: Record<string, unknown> }): Promise<unknown>;
 		prompt(input: Record<string, unknown>): Promise<unknown>;
-		synthetic(input: { sessionID: string; text: string; description?: string; resume?: boolean; delivery?: string }): Promise<{ id?: string } | undefined>;
+		synthetic(input: { sessionID: string; text: string; description?: string; resume?: boolean; delivery?: "queue" | "steer" }): Promise<{ id?: string } | undefined>;
 		hook(name: "context" | "compaction", callback: (event: ContextEvent) => Promise<void> | void): Promise<Registration>;
 	};
 	readonly tool: {
@@ -103,7 +100,7 @@ export interface V2Context {
 	readonly event: { subscribe(options: { signal: AbortSignal }): AsyncIterable<{ type?: string; created?: number; data?: Record<string, any> }> };
 }
 
-/** The bundled skill as an OpenCode 2 `Skill.Info` (OpenCode 1 reads the directory through `skills.paths`). */
+/** The bundled skill as an OpenCode 2 `Skill.Info`. */
 function bundledSkill(): Record<string, unknown> | undefined {
 	const path = `${SKILLS_DIR}/SKILL.md`;
 	let text: string;
@@ -150,7 +147,7 @@ export async function setup(ctx: V2Context): Promise<(() => void) | void> {
 		}
 	}
 
-	// No TUI channel or log API for a server plugin: warnings and errors go to stderr and to
+	// No toast or log API for a server plugin: warnings and errors go to stderr and to
 	// `<mirrorDir>/plugin.log` (the mirror parent is private and git-ignored).
 	const logFile = join(settings.mirrorDir, "plugin.log");
 	const log = (level: "info" | "warn" | "error", message: string) => {
@@ -187,6 +184,8 @@ export async function setup(ctx: V2Context): Promise<(() => void) | void> {
 
 	/** Provider-reported tokens of the session's last assistant message (`session.step.ended`). */
 	const usage = new Map<string, { id: string; tokens: V2Tokens }>();
+	/** Whether the session's last request held a message after the pinned task (`idleEstimate`'s empty check). */
+	const compactable = new Map<string, boolean>();
 	const openFailures = new Set<string>();
 	const toolCalls = new ToolCallCounter();
 
@@ -203,7 +202,7 @@ export async function setup(ctx: V2Context): Promise<(() => void) | void> {
 		}
 	};
 
-	/** Model limits and the system prompt section: what `experimental.chat.system.transform` did. */
+	/** Model limits, tool sizes and the system prompt section of one request. */
 	const prepare = async (clm: ClmSession, event: ContextEvent) => {
 		await clm.refreshSettings();
 		const list = await ctx.model.list().catch(() => undefined);
@@ -239,6 +238,7 @@ export async function setup(ctx: V2Context): Promise<(() => void) | void> {
 	const transform = async (clm: ClmSession, event: ContextEvent) => {
 		const observed = usage.get(event.sessionID);
 		const view = fromV2(event.messages, event.sessionID, (id) => (observed?.id === id ? observed.tokens : undefined));
+		compactable.set(event.sessionID, flatten(view.messages.slice(pinnedCount(view.messages))).length > 0);
 		const result = await clm.transform(view.messages);
 		event.messages.splice(0, event.messages.length, ...toV2(view, result.messages));
 		if (clm.annotationsImported) {
@@ -368,7 +368,7 @@ export async function setup(ctx: V2Context): Promise<(() => void) | void> {
 						const clm = await host.session(checkSessionID(sessionID));
 						// OpenCode 2 has no history in the core's form outside a request: the last request's size stands in.
 						const result = await host.compactCommand(clm, sessionID, (prompt.text ?? "").trim(), async () => ({
-							current: clm.lastReading?.estimated,
+							current: compactable.get(sessionID) ? clm.lastReading?.estimated : undefined,
 							busy: false,
 						}));
 						if ("prompt" in result) await ctx.session.prompt({ sessionID, text: result.prompt, delivery });
@@ -393,24 +393,22 @@ export async function setup(ctx: V2Context): Promise<(() => void) | void> {
 	}
 
 	const tools = continuityTools({
-		schema: tool.schema,
 		store: async (sessionID) => (await host.session(sessionID)).annotations,
 		block: async (sessionID, blockId) => (await host.session(sessionID)).blockSource(blockId),
 		onChange: host.persistAnnotationsOf,
 	});
-	const z = tool.schema;
 	await ctx.tool.transform((editor) => {
 		for (const [name, description, args] of [
-			[ANNOTATE_TOOL, ANNOTATE_DESCRIPTION, annotateArgs(z)],
-			[RECALL_TOOL, RECALL_DESCRIPTION, recallArgs(z)],
+			[ANNOTATE_TOOL, ANNOTATE_DESCRIPTION, annotateArgs()],
+			[RECALL_TOOL, RECALL_DESCRIPTION, recallArgs()],
 		] as const) {
 			editor.add({
 				name,
 				description,
 				input: z.object(args),
 				execute: async (input: Record<string, unknown>, context: V2Session) => {
-					const output = await tools[name]!.execute(input as never, { sessionID: context.sessionID } as never);
-					return { content: typeof output === "string" ? output : output.output };
+					const result = await tools[name]!.execute(input, { sessionID: context.sessionID });
+					return { content: result.output };
 				},
 			});
 		}

@@ -1,13 +1,12 @@
 /**
- * Integration tests: the real `opencode` binary (1.18.34; OPENCODE_BIN overrides) with this
+ * Integration tests: the real `opencode` binary (2.2.6; OPENCODE_BIN overrides) with this
  * plugin, against a scripted OpenAI-compatible mock (mock-server.ts). No GPU, no model.
  *
  * Gated: runs only with OPENCODE_CLM_E2E=1 (`bun run test:e2e`). All opencode state goes to
  * temp HOME/XDG directories (harness.ts); each case gets its own project, data dir, mirror
- * dir and mock on an OS-assigned 127.0.0.1 port. HOME, XDG_CONFIG_HOME and XDG_CACHE_HOME
- * are shared, so the npm install of `@opencode-ai/plugin` that opencode performs on first
- * start happens once per test process. That install needs the npm registry; if opencode
- * never reaches the mock, the case fails with the reason and the stderr tail.
+ * dir and mock on an OS-assigned 127.0.0.1 port. Runs use `opencode run --standalone`;
+ * commands and server-side listings go through `opencode serve` and its HTTP API, because
+ * OpenCode 2's `run` has no `--command` and its `debug` lists no commands or skills.
  *
  * Literals the assertions look for are built by concatenation or arithmetic inside the
  * scripted commands, so a request never contains them merely because it carries the
@@ -22,6 +21,7 @@ import {
 	CASE_TIMEOUT_MS,
 	cleanup,
 	conversation,
+	DEFAULT_LIMIT,
 	ENABLED,
 	mirrorEdit,
 	mirrorRevision,
@@ -30,7 +30,7 @@ import {
 	toolTexts,
 	userTexts,
 } from "./harness.ts";
-import { bash, COMPACTION_SUMMARY, SCRIPT_EXHAUSTED, steps, text } from "./mock-server.ts";
+import { codeTool, shell, COMPACTION_SUMMARY, SCRIPT_EXHAUSTED, steps, text } from "./mock-server.ts";
 
 afterAll(cleanup);
 
@@ -53,74 +53,85 @@ function headers(mirror: string | undefined): number {
 
 /** Turn 1 prints the marker, turn 2 replaces the marker's block in the mirror. */
 const markerThenEdit = [
-	bash(MARKER_COMMAND, "Print the marker"),
-	(request: { mirrorPath?: string }) => bash(mirrorEdit(request.mirrorPath!, MARKER_PY, "replace", REPLACEMENT_PY), "Rewrite the marker block"),
+	shell(MARKER_COMMAND, "Print the marker"),
+	(request: { mirrorPath?: string }) => shell(mirrorEdit(request.mirrorPath!, MARKER_PY, "replace", REPLACEMENT_PY), "Rewrite the marker block"),
 ] as const;
 
 describe.skipIf(!ENABLED)("opencode-clm in opencode", () => {
-	test("1. plugin loads: debug config lists /clm, /clm-compact and the skill path; debug skill lists clm-context", async () => {
+	test("1. plugin loads: the server lists the plugin, /clm, /clm-compact and the clm-context skill", async () => {
 		const c = new Case("load", steps());
-		const config = await c.exec(["debug", "config"]);
-		expect(config.code).toBe(0);
-		const resolved = JSON.parse(config.stdout);
-		expect(resolved.plugin?.[0]?.[0]).toBe(PLUGIN);
-		expect(resolved.command?.clm?.template).toBe("Show the CLM status. $ARGUMENTS");
-		expect(resolved.command?.["clm-compact"]?.template).toBe("Compact your context. $ARGUMENTS");
-		expect(resolved.skills?.paths).toContain(SKILLS_DIR);
+		const server = await c.serve();
+		try {
+			const plugins = (await server.request("GET", "/api/plugin")).data as Array<{ id: string; source: { type: string; path?: string }; state: { status: string } }>;
+			expect(plugins.find((plugin) => plugin.id === "opencode-clm")).toMatchObject({ source: { type: "local", path: PLUGIN.slice("file://".length) }, state: { status: "active" } });
+			const commands = (await server.request("GET", "/api/command")).data as Array<{ name: string; description?: string }>;
+			expect(commands.find((command) => command.name === "clm")?.description).toStartWith("CLM: status of the editable context");
+			expect(commands.find((command) => command.name === "clm-compact")?.description).toBe("CLM: ask the model to compact its context by editing the mirror");
+			const skills = (await server.request("GET", "/api/skill")).data as Array<{ name: string; path: string }>;
+			expect(skills.find((skill) => skill.name === "clm-context")?.path).toBe(join(SKILLS_DIR, "SKILL.md"));
+		} finally {
+			server.stop();
+		}
+		expect(c.mock.requests).toHaveLength(0);
 
-		const skills = await c.exec(["debug", "skill"]);
-		expect(skills.code).toBe(0);
-		const names = (JSON.parse(skills.stdout) as Array<{ name: string; location: string }>).map((skill) => skill.name);
-		expect(names).toContain("clm-context");
-
-		// Control: the same project without the plugin has neither command nor the skill.
+		// Control: the same project without the plugin has neither the commands nor the skill.
 		const bare = new Case("load-control", steps(), { withoutPlugin: true });
-		const bareConfigRun = await bare.exec(["debug", "config"]);
-		expect(bareConfigRun.code).toBe(0);
-		const bareConfig = JSON.parse(bareConfigRun.stdout);
-		expect(bareConfig.command?.clm).toBeUndefined();
-		expect(bareConfig.command?.["clm-compact"]).toBeUndefined();
-		const bareSkillRun = await bare.exec(["debug", "skill"]);
-		expect(bareSkillRun.code).toBe(0);
-		const bareSkills = (JSON.parse(bareSkillRun.stdout) as Array<{ name: string }>).map((skill) => skill.name);
-		expect(bareSkills).not.toContain("clm-context");
+		const bareServer = await bare.serve();
+		try {
+			const plugins = (await bareServer.request("GET", "/api/plugin")).data as Array<{ id: string }>;
+			expect(plugins.map((plugin) => plugin.id)).not.toContain("opencode-clm");
+			const commands = (await bareServer.request("GET", "/api/command")).data as Array<{ name: string }>;
+			expect(commands.map((command) => command.name)).not.toContain("clm");
+			expect(commands.map((command) => command.name)).not.toContain("clm-compact");
+			const skills = (await bareServer.request("GET", "/api/skill")).data as Array<{ name: string }>;
+			expect(skills.map((skill) => skill.name)).not.toContain("clm-context");
+		} finally {
+			bareServer.stop();
+		}
 	}, CASE_TIMEOUT_MS);
 
-	test("1b. /clm path and /clm-compact run through command.execute.before", async () => {
-		const c = new Case("commands", steps(text("PATH_SHOWN"), text("COMPACT_ACK"), text("OVERVIEW_SHOWN")), { plugin: { budget: "24000" } });
-		const first = await c.run(["--command", "clm", "path"]);
-		const [pathRequest] = c.mock.main();
-		const mirror = pathRequest!.mirrorPath!;
-		expect(mirror).toBe(join(c.sessionDir(), "LIVE_CONTEXT.md"));
-		const pathUser = userTexts(pathRequest!).join("\n");
-		// The template "Show the CLM status." was replaced by the plugin's text.
-		expect(pathUser).toContain(`CLM mirror: ${mirror}`);
-		expect(pathUser).toContain("Show the CLM text above to the user exactly as written.");
-		expect(pathUser).not.toContain("Show the CLM status.");
-		expect(first.stdout).toContain("PATH_SHOWN");
+	test("1b. /clm posts a synthetic reply with no model turn; /clm-compact prompts the model", async () => {
+		const c = new Case("commands", steps(shell("echo WORK_$((2+3))", "work"), text("WORK_DONE"), text("COMPACT_ACK")), { plugin: { budget: "24000" } });
+		const server = await c.serve();
+		try {
+			const id = await server.session();
+			await server.prompt(id, "Do some work.");
+			expect(c.mock.main()).toHaveLength(2);
+			const mirror = c.mock.main()[0]!.mirrorPath!;
+			expect(mirror).toBe(join(c.sessionDir(), "LIVE_CONTEXT.md"));
 
-		await c.run(["--session", c.sessionID(), "--command", "clm-compact", "keep the build log"]);
-		const compactRequest = c.mock.main()[1]!;
-		const compactUser = userTexts(compactRequest).at(-1)!;
-		expect(compactUser).toStartWith("Compact your live context now.");
-		expect(compactUser).toContain(`\`${mirror}\``);
-		expect(compactUser).toContain("(budget 24,000)");
-		// opencode run quotes a multi-word argument: the template sees `"keep the build log"`.
-		expect(compactUser).toMatch(/^Also: "?keep the build log"?$/m);
-		expect(compactUser).not.toContain("Compact your context. keep");
+			// `/clm path`: plugin code answers in the session, the model is not called.
+			const requestsBefore = c.mock.requests.length;
+			await server.command(id, "clm", "path");
+			expect(c.mock.requests).toHaveLength(requestsBefore);
+			const pathReply = (await server.inbox(id)).filter((item) => item.type === "synthetic").map((item) => item.payload.text ?? "");
+			expect(pathReply).toEqual([`CLM mirror: ${mirror}`]);
 
-		// `/clm overview` outside the TUI: the panel page as plain text.
-		await c.run(["--session", c.sessionID(), "--command", "clm", "overview"]);
-		const overviewUser = userTexts(c.mock.main()[2]!).join("\n");
-		expect(overviewUser).toContain("CLM overview · r0");
-		expect(overviewUser).toMatch(/Context size · \d+ requests?/);
-		expect(overviewUser).toContain("Show the CLM text above to the user exactly as written.");
+			await server.command(id, "clm-compact", "keep the build log");
+			expect(c.mock.main()).toHaveLength(3);
+			const compactUser = userTexts(c.mock.main()[2]!).find((note) => note.startsWith("Compact your live context now."))!;
+			expect(compactUser).toBeDefined();
+			expect(compactUser).toContain(`\`${mirror}\``);
+			expect(compactUser).toContain("(budget 24,000)");
+			expect(compactUser).toMatch(/^Also: "?keep the build log"?$/m);
+			expect(compactUser).not.toContain("Compact your context. keep");
+
+			// `/clm overview` outside a TUI: the overview page as plain text, again with no model turn.
+			const beforeOverview = c.mock.requests.length;
+			await server.command(id, "clm", "overview");
+			expect(c.mock.requests).toHaveLength(beforeOverview);
+			const overview = (await server.inbox(id)).map((item) => item.payload.text ?? "").find((value) => value.startsWith("CLM overview"));
+			expect(overview).toContain("CLM overview · r0");
+			expect(overview).toMatch(/Context size · \d+ requests?/);
+		} finally {
+			server.stop();
+		}
 	}, CASE_TIMEOUT_MS);
 
 	test("2. the mirror is created on the first request and re-rendered on every turn", async () => {
 		const c = new Case("mirror", steps(
-			bash("echo FIRST_$((1+1))", "first"),
-			bash("echo SECOND_$((2+1))", "second"),
+			shell("echo FIRST_$((1+1))", "first"),
+			shell("echo SECOND_$((2+1))", "second"),
 			text(FINAL_ANSWER),
 		));
 		await c.run(["PINNED_TASK_TEXT"]);
@@ -182,8 +193,8 @@ describe.skipIf(!ENABLED)("opencode-clm in opencode", () => {
 
 	test("4. the edit gate refuses a growing edit and the model sees why", async () => {
 		const c = new Case("gate", steps(
-			bash(MARKER_COMMAND, "Print the marker"),
-			(request) => bash(mirrorEdit(request.mirrorPath!, MARKER_PY, "append", `"GROWN_" + "TEXT " * 200`), "Grow the marker block"),
+			shell(MARKER_COMMAND, "Print the marker"),
+			(request) => shell(mirrorEdit(request.mirrorPath!, MARKER_PY, "append", `"GROWN_" + "TEXT " * 200`), "Grow the marker block"),
 			text(FINAL_ANSWER),
 		), { plugin: { gate: "shrink" } });
 		await c.run(["Run the e2e script."]);
@@ -214,8 +225,8 @@ describe.skipIf(!ENABLED)("opencode-clm in opencode", () => {
 		// 40,000 characters of output per command: about 10,000 estimated tokens each.
 		const big = (letter: string) => `python3 -c "print(('${letter}'*99+'\\n')*400, end='')"`;
 		const c = new Case("budget", steps(
-			bash(big("a"), "big output a"),
-			bash(big("b"), "big output b"),
+			shell(big("a"), "big output a"),
+			shell(big("b"), "big output b"),
 			text(FINAL_ANSWER),
 		), {
 			// Tiers: 50% = 12,000; budget - reserve = 22,000. Guard off: nothing is withheld.
@@ -252,23 +263,18 @@ describe.skipIf(!ENABLED)("opencode-clm in opencode", () => {
 		const c = new Case("compaction", steps(
 			...markerThenEdit,
 			// Pin the edited tool result; its title is built so the pin text is the only source.
-			(request) => ({
-				tools: [{
-					name: "clm_annotate",
-					args: {
-						action: "create",
-						source: /^\[\[CTX_TURN [^\n]* role=toolResult id=(\S+) /m.exec(request.mirrorText!)![1]!,
-						title: PIN_TITLE,
-						reason: "e2e pin",
-						futureAction: "keep it",
-						retention: "pin",
-					},
-				}],
+			(request) => codeTool("clm_annotate", {
+				action: "create",
+				source: /^\[\[CTX_TURN [^\n]* role=toolResult id=(\S+) /m.exec(request.mirrorText!)![1]!,
+				title: PIN_TITLE,
+				reason: "e2e pin",
+				futureAction: "keep it",
+				retention: "pin",
 			}),
-			// Reported usage near the 32k window: opencode compacts before the next step.
-			bash("echo THIRD_$((1+2))", "third", { prompt_tokens: 31_900, completion_tokens: 10 }),
+			// Reported usage near the window: opencode compacts before the next step.
+			shell("echo THIRD_$((1+2))", "third", { prompt_tokens: DEFAULT_LIMIT.context - 100, completion_tokens: 10 }),
 			text(FINAL_ANSWER),
-		), { autocompact: true, config: { compaction: { tail_turns: 0 } } });
+		), { autocompact: true, config: { compaction: { keep: { tokens: 0 } } } });
 		await c.run(["Run the e2e script."]);
 		const compaction = c.mock.ofKind("compaction");
 		expect(compaction.length).toBe(1);
@@ -281,17 +287,17 @@ describe.skipIf(!ENABLED)("opencode-clm in opencode", () => {
 		expect(compaction[0]!.n).toBeGreaterThan(main[3]!.n);
 		expect(compaction[0]!.n).toBeLessThan(main[4]!.n);
 
-		// opencode serializes the transformed head into the compaction prompt: it carries the
-		// edited context (replacement, no marker), the later turn, no CLM notice, and the
-		// plugin's instruction to keep the pin verbatim.
+		// The compaction request carries the edited context (replacement, no marker), the later
+		// turn and no CLM notice; OpenCode 2's compaction hook takes the plugin's instruction to
+		// keep the pin verbatim as a system part.
 		const input = conversation(compaction[0]!);
 		expect(input).toContain("REPLACED_BETA");
 		expect(input).toContain("THIRD_3");
 		expect(input).not.toContain(MARKER);
 		expect(input).not.toContain("[CLM] Applied revision");
 		expect(input).not.toContain("[CLM BUDGET]");
-		expect(input).toContain("CLM note for the summary:");
-		expect(input).toContain(PIN_TITLE);
+		expect(compaction[0]!.system).toContain("CLM note for the summary:");
+		expect(compaction[0]!.system).toContain(PIN_TITLE);
 		// The compaction transform neither commits, renders nor counts a request.
 		expect(c.events().filter((event) => event.event === "request").length).toBe(main.length);
 
@@ -313,10 +319,10 @@ describe.skipIf(!ENABLED)("opencode-clm in opencode", () => {
 
 	test("7. tool.execute.after: receipts on mirror writes only, stored in the tool output", async () => {
 		const c = new Case("receipts", steps(
-			bash(MARKER_COMMAND, "Print the marker"),
-			(request) => bash(`head -n 1 "${request.mirrorPath}"`, "Read the mirror header"),
-			(request) => bash(`python3 - "${request.mirrorPath}" <<'PY'\nimport sys\np = sys.argv[1]\nt = open(p).read()\nopen(p, "w").write(t)\nPY`, "Rewrite the mirror unchanged"),
-			(request) => bash(mirrorEdit(request.mirrorPath!, MARKER_PY, "replace", REPLACEMENT_PY), "Rewrite the marker block"),
+			shell(MARKER_COMMAND, "Print the marker"),
+			(request) => shell(`head -n 1 "${request.mirrorPath}"`, "Read the mirror header"),
+			(request) => shell(`python3 - "${request.mirrorPath}" <<'PY'\nimport sys\np = sys.argv[1]\nt = open(p).read()\nopen(p, "w").write(t)\nPY`, "Rewrite the mirror unchanged"),
+			(request) => shell(mirrorEdit(request.mirrorPath!, MARKER_PY, "replace", REPLACEMENT_PY), "Rewrite the marker block"),
 			text(FINAL_ANSWER),
 		));
 		await c.run(["Run the e2e script."]);
@@ -340,7 +346,7 @@ describe.skipIf(!ENABLED)("opencode-clm in opencode", () => {
 
 	test("7b. observation cap: an oversized tool result reaches the model capped", async () => {
 		const command = `python3 -c "print('HEAD_' + 'x'*3000 + 'MIDDLE_' + 'MARK' + 'y'*3000 + 'TAIL_' + 'END')"`;
-		const c = new Case("cap", steps(bash(command, "big output"), text(FINAL_ANSWER)), { plugin: { observationCap: "1000" } });
+		const c = new Case("cap", steps(shell(command, "big output"), text(FINAL_ANSWER)), { plugin: { observationCap: "1000" } });
 		await c.run(["Run the e2e script."]);
 		const [result] = toolTexts(c.mock.main()[1]!);
 		expect(result).toStartWith("HEAD_");
@@ -352,7 +358,7 @@ describe.skipIf(!ENABLED)("opencode-clm in opencode", () => {
 	}, CASE_TIMEOUT_MS);
 
 	test("8. a second opencode process resumes the session: revision, mirror and state carry over", async () => {
-		const c = new Case("restart", steps(...markerThenEdit, text(FINAL_ANSWER), text("E2E_SECOND"), text("STATUS_SHOWN")));
+		const c = new Case("restart", steps(...markerThenEdit, text(FINAL_ANSWER), text("E2E_SECOND")));
 		await c.run(["Run the e2e script."]);
 		expect(c.stateJson().revision).toBe(1);
 		const id = c.sessionID();
@@ -373,11 +379,18 @@ describe.skipIf(!ENABLED)("opencode-clm in opencode", () => {
 		expect(conversation(resumed)).not.toContain("was dropped");
 		expect(c.stateJson().revision).toBe(1);
 
-		// /clm status in a third process reports the persisted revision.
-		await c.run(["--session", id, "--command", "clm", "status"]);
-		const status = userTexts(c.mock.main()[4]!).at(-1)!;
-		expect(status).toContain(`CLM status for session ${id}`);
-		expect(status).toMatch(/^revision 1 · /m);
-		expect(conversation(c.mock.main()[4]!)).not.toContain(SCRIPT_EXHAUSTED);
+		// /clm status in a third process (a server) reports the persisted revision, with no model turn.
+		const requestsBefore = c.mock.requests.length;
+		const server = await c.serve();
+		try {
+			await server.command(id, "clm", "status");
+			const status = (await server.inbox(id)).map((item) => item.payload.text ?? "").find((value) => value.startsWith("CLM status"))!;
+			expect(status).toContain(`CLM status for session ${id}`);
+			expect(status).toMatch(/^revision 1 · /m);
+		} finally {
+			server.stop();
+		}
+		expect(c.mock.requests).toHaveLength(requestsBefore);
+		expect(c.mock.main().map((request) => conversation(request)).join("\n")).not.toContain(SCRIPT_EXHAUSTED);
 	}, CASE_TIMEOUT_MS);
 });

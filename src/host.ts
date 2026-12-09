@@ -1,9 +1,8 @@
 /**
- * What both plugin entry points share: the session registry with its mirror fallbacks, fork
- * stamps and persisted annotations in OpenCode's session metadata, and the `/clm` and
- * `/clm-compact` command texts. index.ts wires it to OpenCode 1's hooks (`server`) and
- * src/v2.ts to OpenCode 2's (`setup`); each passes the host calls it has (toasts, logs,
- * session records), so nothing here depends on either plugin API.
+ * The session registry with its mirror fallbacks, fork stamps and persisted annotations in
+ * OpenCode's session metadata, and the `/clm` and `/clm-compact` command texts. src/v2.ts
+ * wires it to OpenCode's hooks and passes the host calls it has (logs, session records), so
+ * nothing here depends on the plugin API.
  */
 import { rmSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
@@ -23,7 +22,7 @@ import { defaultMirrorDir, type ClmSettings } from "./settings.ts";
 import { settingsText } from "./settings-table.ts";
 import { STATE_FILE } from "./state.ts";
 import type { SteeringDocument } from "./steering.ts";
-import { fallbackBudget, settingsView } from "./tui/data.ts";
+import { fallbackBudget, settingsView } from "./panel/settings-view.ts";
 
 export type ToastVariant = "info" | "success" | "warning" | "error";
 
@@ -44,11 +43,6 @@ export function checkSessionID(sessionID: unknown): string {
 		throw new Error(`CLM refuses session id ${JSON.stringify(sessionID)}: it must not contain "/", "\\" or "..".`);
 	}
 	return sessionID;
-}
-
-/** The text the model receives in place of the `/clm` template. */
-export function relay(text: string): string {
-	return `${text}\n\nShow the CLM text above to the user exactly as written. Do not edit the mirror or run tools.`;
 }
 
 /** OpenCode's record of a session, as far as CLM reads it. */
@@ -188,7 +182,6 @@ export function createHost(deps: HostDeps) {
 				const clm = await ClmSession.open(id, { ...settings, mirrorDir: projectMirrorDir }, { steering });
 				const error = failures[0]!;
 				const message = `could not use the configured mirrorDir ${settings.mirrorDir} (${describe(error.cause)}); the files of session ${id} are in ${clm.store.directory} instead.`;
-				log("warn", message);
 				toast(message, "warning");
 				await clm.log({ event: "mirror-dir-fallback", configured: settings.mirrorDir, used: projectMirrorDir, reason: describe(error.cause) });
 				return clm;
@@ -245,7 +238,6 @@ export function createHost(deps: HostDeps) {
 		await restoreAnnotations(clm);
 		const kept = copiedFrom ? `${copied.join(", ")} copied from ${copiedFrom}; changes stay` : "No saved session files found; the session's files are";
 		const message = `CLM editing not active for session ${id}: no mirror directory could be used (${reason}). Requests carry the raw history plus the continuity annotations and their size notice. ${kept} in ${clm.store.directory} for this server process only.`;
-		log("error", message);
 		toast(message, "error");
 		await clm.log({ event: "mirror-unavailable", reason, directory: clm.store.directory, ...(copiedFrom ? { copiedFrom, copied } : {}) });
 		return clm;

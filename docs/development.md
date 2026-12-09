@@ -1,9 +1,9 @@
 # Development
 
-Bun 1.2 or later; the TUI integration test needs Bun 1.3.14 or later (`Bun.spawn` with a
-pseudo-terminal). `@opencode-ai/plugin` is a dependency. `@opentui/*` and
-`@xterm/headless` are dev dependencies for the TUI tests; OpenCode provides
-`@opentui/core` to TUI plugins at runtime.
+Bun 1.2 or later; the TUI e2e tests need Bun 1.3.14 or later (`Bun.spawn` with a
+pseudo-terminal). `zod` is the only runtime dependency. `@opencode/plugin` (2.x) is a dev
+dependency for its types; OpenCode 2 provides the plugin runtime and `@opentui/core` to the
+TUI side. `@opentui/core` and `@xterm/headless` are dev dependencies for the TUI tests.
 
 ```sh
 bun install --frozen-lockfile
@@ -12,18 +12,20 @@ bun run check      # tsc --noEmit + bun test
 
 ## Checks
 
-- `bun test`: unit tests, including the panel (`test/panel`) and a component test that
-  renders the panel in opentui's test renderer with a fake host (`test/tui`).
+- `bun test`: unit tests, including the `/clm` text pages (`test/panel`) and the OpenCode 2
+  hooks driven through `setup` with a fake context (`test/v2-harness.ts`).
 - `bun run typecheck`: `tsc --noEmit`.
-- `scripts/smoke.sh`: offline, no model. Checks the `npm pack` file list, that OpenCode
-  loads the plugin from `file://` and registers `/clm`, `/clm-compact` and the skills path,
-  and how `@opencode-ai/plugin` resolves from the repo, a bare tarball and an offline
-  `npm install`. `--strict` turns skips into failures. It loads the server entry only.
+- `scripts/smoke.sh`: offline, no model. Checks the `npm pack` file list and that `zod` is
+  the only runtime dependency. It starts `opencode serve` and reads `/api/plugin`,
+  `/api/command` and `/api/skill` to check that the plugin is active and registers `/clm`,
+  `/clm-compact` and the clm-context skill: from the checkout, from an offline
+  `npm install` of the tarball, and from OpenCode installing the tarball itself. A bare
+  tarball without `zod` must fail to load. `--strict` turns skips into failures; the install
+  steps need `zod` in the npm cache.
 - `bun run test:e2e`: `test/e2e` against the real `opencode` binary (`OPENCODE_BIN`
   overrides it; `OPENCODE_CLM_E2E_KEEP=1` keeps the temp tree). Each case gets temporary
   HOME and XDG directories and a scripted OpenAI-compatible mock server, so your OpenCode
-  config stays untouched. OpenCode installs `@opencode-ai/plugin` on first start, so the
-  suite needs npm registry access.
+  config stays untouched.
   - `clm.e2e.test.ts`: command registration, the mirror re-rendered each turn, an
     accepted edit reaching the next request, a `shrink` gate refusal, budget nudges,
     auto-compaction with pins, receipts, the observation cap, and resuming a session with
@@ -32,75 +34,32 @@ bun run check      # tsc --noEmit + bun test
   - `tui.e2e.test.ts`: the TUI in a pseudo-terminal on a session with an accepted edit:
     `/clm` opens the panel, page switching, the edits page diff, a budget change from the
     settings page landing in `overrides.json`, and typed `/clm` subcommands handled with no
-    model request.
+    model request. The driver runs `opencode --standalone -s <id>` in a pty and replays it
+    into `@xterm/headless`.
+  - `tui-surfaces`, `tui-complete` and `attach`: the footer and settings details, Tab
+    completion, and the panel under `opencode --server <url>` reading the server's data
+    through the RPC channel.
 
 No automated test calls a model.
 
 ## Running a checkout in OpenCode
 
-Tested with OpenCode 1.18.34. Point both plugin lists at the checkout; edits apply on the next OpenCode start:
+OpenCode 2 loads a local plugin only from a directory; a file path logs
+`configured plugin path must be a directory` and skips the plugin. Name the checkout, and
+OpenCode resolves `index.ts` through `package.json`. Edits apply on the next OpenCode start:
 
 ```jsonc
 // opencode.json
-{ "plugin": ["file:///path/to/opencode-clm/index.ts"] }
-// tui.json
-{ "plugin": ["file:///path/to/opencode-clm/tui.ts"] }
+{ "plugins": [{ "package": "file:///path/to/opencode-clm" }] }
 ```
 
-OpenCode 2.2 loads a local plugin only from a directory; a file path logs
-`configured plugin path must be a directory` and skips the plugin. Name the checkout
-itself, and OpenCode resolves `index.ts` through `package.json`:
-
-```jsonc
-// opencode.json
-{ "plugin": ["file:///path/to/opencode-clm"] }
-```
-
-The e2e harness (`test/e2e/harness.ts`) uses the directory form. The suite still drives
-OpenCode 1's CLI and HTTP API (`opencode run --command`, `POST /session`), so most cases
-fail on OpenCode 2.
-
-## Reproducing the screenshots
-
-The README shows `.github/images/overview.png`, `edits.png` and `settings.png`.
-`scripts/screenshots.ts` captures them from the real OpenCode TUI with both plugins loaded,
-driven against the e2e mock server (`test/e2e/`): no model, temporary HOME and XDG
-directories, mock on an OS-assigned port. The pty byte stream is replayed into xterm.js in
-headless Chromium and the terminal element is saved as PNG.
-
-The renderer needs `@xterm/xterm` and `playwright-core`, kept out of `package.json`:
-
-```sh
-mkdir -p /tmp/oc-shots-deps && cd /tmp/oc-shots-deps
-echo '{"private":true}' > package.json
-bun add @xterm/xterm@6.0.0 playwright-core
-npx playwright-core install chromium   # the build this playwright-core expects; no-op if cached
-cd -
-SHOTS_DEPS=/tmp/oc-shots-deps OPENCODE_BIN=$(command -v opencode) bun scripts/screenshots.ts
-```
-
-The script:
-
-1. Writes `opencode.json` with the plugin (`budget: "32k"`), `compaction.auto: false` and
-   the mock provider, and `tui.json` with `tui.ts`. The terminal is 120 × 34 cells.
-2. Runs four `opencode run` turns in one session: a task that `cat`s two long source files,
-   `/clm-compact` (the mock replies with a scripted mirror edit replacing both outputs with
-   notes), a second long-output task, and a second `/clm-compact`. It stops unless
-   `state.json` shows revision 2. The mock reports provider usage as request characters / 4.
-3. Opens the TUI on that session and captures:
-   - **overview.png**: `/clm`, then `←` until the newest edit row (`r2`) is selected and
-     expanded with "Enter: before/after in edits".
-   - **edits.png**: `3`, `j` until a `~` (rewritten) row is selected, Enter.
-   - **settings.png**: `q`, `/clm config reminders 50/75/90%`, then `/clm config`.
-
-The first start needs network: OpenCode installs `@opencode-ai/plugin` into the temporary
-config directory. `SHOTS_DEBUG=1` also writes each screen's text to `/tmp/shot-<name>.txt`.
+The e2e harness (`test/e2e/harness.ts`) uses the same form.
 
 ## CI
 
 `ci.yml` runs on pull requests and pushes to `main`: frozen install, typecheck,
 `bun test`, `npm pack --dry-run`, `scripts/smoke.sh --strict` and `bun run test:e2e`
-against `opencode-ai@1.18.34`. `codeql.yml` runs CodeQL.
+against `@opencode/cli@2.2.6`. `codeql.yml` runs CodeQL.
 
 `.agents/skills/sync-pi-clm/SKILL.md` describes upstream syncs. The local weekly timer runs
 the ChatGPT-signed-in Codex CLI with a Luna orchestrator and builder, then a Sol

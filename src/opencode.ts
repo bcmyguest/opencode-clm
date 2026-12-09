@@ -340,11 +340,6 @@ export function unflatten(messages: readonly LiveContextMessage[], context: Unfl
 	return out;
 }
 
-/** Replace the contents of OpenCode's message array in place (the hook's output object). */
-export function replaceInPlace(target: OcMessage[], next: readonly OcMessage[]): void {
-	target.splice(0, target.length, ...next);
-}
-
 /**
  * The part of a stored history OpenCode sends to the model: port of OpenCode 1.18.34
  * `MessageV2.filterCompacted` (packages/opencode/src/session/message-v2.ts:525-576), which

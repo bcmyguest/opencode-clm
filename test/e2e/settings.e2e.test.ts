@@ -1,72 +1,78 @@
 /**
- * The `compaction`, `one-tool` and `trailer` settings against real opencode 1.18.34 and the
+ * The `compaction`, `one-tool` and `trailer` settings against real opencode 2.2.6 and the
  * scripted mock. Gated like clm.e2e.test.ts (OPENCODE_CLM_E2E=1).
  */
 import { afterAll, describe, expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 
-import { Case, CASE_TIMEOUT_MS, cleanup, ENABLED, toolTexts } from "./harness.ts";
-import { bash, steps, text } from "./mock-server.ts";
+import { Case, CASE_TIMEOUT_MS, cleanup, DEFAULT_LIMIT, ENABLED, toolTexts } from "./harness.ts";
+import { shell, steps, text } from "./mock-server.ts";
 
 afterAll(cleanup);
 
-/** Reported usage near the 32k window: OpenCode compacts before the next step when allowed. */
-const NEAR_WINDOW = { prompt_tokens: 31_900, completion_tokens: 10 };
+/** Reported usage near the window: OpenCode compacts before the next step when allowed. */
+const NEAR_WINDOW = { prompt_tokens: DEFAULT_LIMIT.context - 100, completion_tokens: 10 };
+const COMPACTION = { compaction: { keep: { tokens: 0 } } };
+
+function pluginLog(c: Case): string {
+	const path = join(c.mirror, "plugin.log");
+	return existsSync(path) ? readFileSync(path, "utf8") : "";
+}
 
 describe.skipIf(!ENABLED)("opencode-clm settings: compaction, one-tool, trailer", () => {
 	test("compaction on: OpenCode compacts as its config allows", async () => {
 		const c = new Case("setting-compaction-on", steps(
-			bash("echo FIRST_$((1+1))", "first", NEAR_WINDOW),
+			shell("echo FIRST_$((1+1))", "first", NEAR_WINDOW),
 			text("E2E_DONE"),
-		), { plugin: { compaction: "on" }, autocompact: true, config: { compaction: { tail_turns: 0 } } });
+		), { plugin: { compaction: "on" }, autocompact: true, config: COMPACTION });
 		await c.run(["Run the e2e script."]);
 		expect(c.mock.ofKind("compaction")).toHaveLength(1);
-		expect(c.events().filter((event) => event.event === "native-compaction")).toMatchObject([{ reason: "threshold", setting: "on" }]);
+		expect(c.events().filter((event) => event.event === "opencode-compaction")).toMatchObject([{ reason: "auto" }]);
+		expect(pluginLog(c)).toContain(`OpenCode compacted session ${c.sessionID()} (automatic)`);
 	}, CASE_TIMEOUT_MS);
 
-	test("compaction off: OpenCode does not compact although its config allows it", async () => {
+	test("compaction off: a plugin cannot switch OpenCode 2's compaction off, so plugin.log says so", async () => {
 		const c = new Case("setting-compaction-off", steps(
-			bash("echo FIRST_$((1+1))", "first", NEAR_WINDOW),
+			shell("echo FIRST_$((1+1))", "first"),
 			text("E2E_DONE"),
-		), { plugin: { compaction: "off" }, autocompact: true, config: { compaction: { tail_turns: 0 } } });
+		), { plugin: { compaction: "off" }, autocompact: true, config: COMPACTION });
 		await c.run(["Run the e2e script."]);
-		expect(c.mock.ofKind("compaction")).toHaveLength(0);
 		expect(c.mock.main()).toHaveLength(2);
+		expect(pluginLog(c)).toMatch(/ warn "compaction: off" has no effect on OpenCode 2 \(plugins cannot change its compaction settings\); set "compaction": \{ "auto": false \} in opencode\.json instead\.\n/);
 	}, CASE_TIMEOUT_MS);
 
-	// K1/K5: a 6k window leaves OpenCode a 3,952-token threshold (6,000 - 2,048), which the
-	// request estimate (system prompt and tool schemas) plus the 2,048-token output cap reaches.
-	const SMALL_WINDOW = { context: 6_000, output: 2_048 };
-	const OVER_THRESHOLD = { prompt_tokens: 5_000, completion_tokens: 10 };
+	// A 40k window. Each command prints 40,000 characters, about 10,000 tokens; the mock reports
+	// each request's own size as its usage, as a provider would. The raw history outgrows the
+	// window by the fourth request.
+	const WINDOW = { context: 40_000, output: 2_048 };
+	const big = (letter: string) => shell(`python3 -c "print(('${letter}'*99+'\\n')*400, end='')"`, `big output ${letter}`, "measured");
+	const bigScript = () => steps(big("a"), big("b"), big("c"), text("E2E_DONE", "measured"));
 
-	test("compaction auto: a request that can reach the threshold runs with it paused", async () => {
-		const c = new Case("setting-compaction-auto-pause", steps(
-			bash("echo FIRST_$((1+1))", "first"),
-			bash("echo SECOND_$((1+2))", "second", OVER_THRESHOLD),
-			text("E2E_DONE"),
-		), { limit: SMALL_WINDOW, autocompact: true, config: { compaction: { tail_turns: 0 } } });
+	test("compaction auto: the guard keeps every request under OpenCode's threshold, so OpenCode never compacts", async () => {
+		const c = new Case("setting-compaction-auto", bigScript(), { limit: WINDOW, autocompact: true, config: COMPACTION });
 		await c.run(["Run the e2e script."]);
 		expect(c.mock.ofKind("compaction")).toHaveLength(0);
-		expect(c.mock.main()).toHaveLength(3);
-		expect(c.events().some((event) => event.event === "compaction-pause" && event.paused === true)).toBe(true);
-		expect(c.events().filter((event) => event.event === "compaction-cancelled")).toMatchObject([{ reason: "threshold", setting: "auto", count: 5_010, usable: 3_952 }]);
+		const main = c.mock.main();
+		expect(main).toHaveLength(4);
+		// auto gives the core OpenCode's 16,000-token reserve (src/v2.ts `prepare`): the sent
+		// context stays below window - reserve, where OpenCode 2 starts compacting.
+		for (const request of main) expect(request.measured).toBeLessThan(WINDOW.context - 16_000);
+		expect(c.events().filter((event) => event.event === "overflow-guard").length).toBeGreaterThan(0);
 	}, CASE_TIMEOUT_MS);
 
-	test("compaction on, same script: OpenCode compacts at the threshold", async () => {
-		const c = new Case("setting-compaction-on-small", steps(
-			bash("echo FIRST_$((1+1))", "first"),
-			bash("echo SECOND_$((1+2))", "second", OVER_THRESHOLD),
-			text("E2E_DONE"),
-		), { plugin: { compaction: "on" }, limit: SMALL_WINDOW, autocompact: true, config: { compaction: { tail_turns: 0 } } });
+	test("compaction on, same script: OpenCode compacts at its threshold", async () => {
+		const c = new Case("setting-compaction-on-window", bigScript(), { plugin: { compaction: "on" }, limit: WINDOW, autocompact: true, config: COMPACTION });
 		await c.run(["Run the e2e script."]);
-		expect(c.mock.ofKind("compaction")).toHaveLength(1);
-		expect(c.events().some((event) => event.event === "compaction-cancelled")).toBe(false);
+		expect(c.mock.ofKind("compaction").length).toBeGreaterThanOrEqual(1);
+		expect(c.events().some((event) => event.event === "opencode-compaction")).toBe(true);
 	}, CASE_TIMEOUT_MS);
 
 	test("one-tool: the second call of a response fails; the model sees why", async () => {
 		const c = new Case("setting-one-tool", steps(
 			{ tools: [
-				{ name: "bash", args: { command: "echo ONE_$((0+1))", description: "one" } },
-				{ name: "bash", args: { command: "echo TWO_$((1+1))", description: "two" } },
+				{ name: "shell", args: { command: "echo ONE_$((0+1))", description: "one" } },
+				{ name: "shell", args: { command: "echo TWO_$((1+1))", description: "two" } },
 			] },
 			text("E2E_DONE"),
 		), { plugin: { oneTool: true } });
@@ -75,14 +81,18 @@ describe.skipIf(!ENABLED)("opencode-clm settings: compaction, one-tool, trailer"
 		expect(results).toHaveLength(2);
 		expect(results.filter((result) => result.includes("ONE_1") || result.includes("TWO_2"))).toHaveLength(1);
 		const blocked = results.find((result) => !result.includes("ONE_1") && !result.includes("TWO_2"))!;
-		// The model-visible text of the blocked call, exactly: OpenCode adds no wrapping.
-		expect(blocked).toBe("[CLM] One tool call per response (setting one-tool): this bash call was #2 in the response and did not run. Call it again on its own in your next response.");
-		expect(c.events().filter((event) => event.event === "tool-blocked")).toMatchObject([{ tool: "bash", position: 2 }]);
+		// The model-visible result of the blocked call, exactly: OpenCode 2 sends a failed call
+		// as a JSON error record with the hook's message.
+		expect(JSON.parse(blocked)).toEqual({
+			error: { type: "unknown", message: "[CLM] One tool call per response (setting one-tool): this shell call was #2 in the response and did not run. Call it again on its own in your next response." },
+			content: [],
+		});
+		expect(c.events().filter((event) => event.event === "tool-blocked")).toMatchObject([{ tool: "shell", position: 2 }]);
 	}, CASE_TIMEOUT_MS);
 
 	test("trailer: the next request's tool result ends with the size line", async () => {
 		const c = new Case("setting-trailer", steps(
-			bash("echo TRAILED_$((2+3))", "trailed"),
+			shell("echo TRAILED_$((2+3))", "trailed"),
 			text("E2E_DONE"),
 		), { plugin: { trailer: true, budget: "16k" } });
 		await c.run(["Run the e2e script."]);

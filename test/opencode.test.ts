@@ -9,7 +9,6 @@ import {
 	INTERRUPTED_TOOL_TEXT,
 	noteMessage,
 	REASONING_HIDDEN_TEXT,
-	replaceInPlace,
 	sentToModel,
 	unflatten,
 	withoutReasoning,
@@ -182,14 +181,9 @@ describe("unflatten", () => {
 		expect(out[1]!.parts[0]!.text).toBe("[context role=notes]\nremember x");
 	});
 
-	test("note ids are deterministic and replaceInPlace keeps the array object", () => {
+	test("note ids are deterministic", () => {
 		const raw = conversation();
 		expect(noteMessage("a", "s", context(raw), 1)).toEqual(noteMessage("a", "s", context(raw), 1));
-		const target = [...raw];
-		const same = target;
-		replaceInPlace(target, [raw[0]!]);
-		expect(same).toBe(target);
-		expect(target).toEqual([raw[0]!]);
 	});
 });
 

@@ -1,8 +1,8 @@
 // Read-only access to one session's CLM directory (`<mirrorDir>/clm-<session>/`) for the
 // `/clm` panel: events.jsonl, state.json, snapshot.json and revisions/rN.{json,md}. Missing
 // files are normal (a v0.1 session has no snapshot or rN.json); torn or corrupt lines and
-// files are skipped, never thrown. Reads go through a `SessionReader`: the disk, or the
-// server's file API for an attached TUI (src/tui/remote.ts). Written for this package.
+// files are skipped, never thrown. Reads go through a `SessionReader` (the local disk).
+// Written for this package.
 
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -58,11 +58,7 @@ export function parseEvents(text: string): { events: ClmEvent[]; skipped: number
 	return { events, skipped };
 }
 
-/**
- * Where a session directory is read from: the local disk, or the server through OpenCode's
- * file API when the TUI runs elsewhere (src/tui/remote.ts). Paths are the server's absolute
- * paths either way.
- */
+/** Where a session directory is read from. Paths are absolute. */
 export interface SessionReader {
 	/** Cache-key prefix, so the same path read two ways does not share entries. */
 	readonly name: string;

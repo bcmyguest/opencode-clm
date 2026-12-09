@@ -3,13 +3,9 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import type { Hooks, PluginInput } from "@opencode-ai/plugin";
-
-import { COMPACT_COMMAND, server, STATUS_COMMAND } from "../index.ts";
+import { COMPACT_COMMAND, STATUS_COMMAND } from "../index.ts";
 import { budgetFit, budgetNoticeText, budgetTooSmallNoticeText, type BudgetReading } from "../src/budget.ts";
-import { nativeCompactionText, overflowNotCompactedText, thresholdCancelledNoticeText } from "../src/compaction.ts";
 import { ClmSession } from "../src/clm.ts";
-import type { OcMessage } from "../src/opencode.ts";
 import { changeSetting, writeOverrides } from "../src/overrides.ts";
 import { buildPanelModel } from "../src/panel/model.ts";
 import { plain } from "../src/panel/lines.ts";
@@ -24,12 +20,12 @@ import {
 	settingsAsOverrides,
 } from "../src/settings-table.ts";
 import { resolveSettings } from "../src/settings.ts";
-import { detailLines, footerText, serverBase, settingsView } from "../src/tui/data.ts";
-import { statusSummary } from "../src/tui/plugin.ts";
+import { detailLines, settingsView } from "../src/panel/settings-view.ts";
 import { assistant, conversation, SESSION, settings, tempDir, toolOutput } from "./fixtures.ts";
 import { blockId, replaceBody } from "./helpers.ts";
 import { basicEvents, files } from "./panel/fixtures.ts";
 import { richModel } from "./panel/model-fixture.ts";
+import { conversation as v2Conversation, load, mirrorPath, request, type Harness } from "./v2-harness.ts";
 
 const NOTICES = { mode: "notices-only" };
 const joined = (notices: string[]) => notices.join("\n");
@@ -45,7 +41,7 @@ describe("mode setting", () => {
 		expect(() => resolveSettings({}, { CLM_MODE: "on" }, "/p")).toThrow("mode must be edit or notices-only");
 	});
 
-	test("settings-table round trip: parse, merge, sanitize, apply, server base, summary", async () => {
+	test("settings-table round trip: parse, merge, sanitize, apply, summary", async () => {
 		const base = resolveSettings({}, {}, "/p");
 		const values = { editing: true, settings: base };
 		const descriptor = settingDescriptor("MODE")!;
@@ -65,7 +61,6 @@ describe("mode setting", () => {
 		expect(descriptor.format({ editing: true, settings: effective })).toBe("notices-only");
 		expect(changedSummary(values, { editing: true, settings: effective })).toBe("mode notices-only");
 		expect(settingsAsOverrides(effective).mode).toBe("notices-only");
-		expect(serverBase(base, { base: settingsAsOverrides(effective) }).base.mode).toBe("notices-only");
 
 		const clm = await ClmSession.open(SESSION, settings());
 		const result = await changeSetting(clm.changeRequest("/p"), "mode", "notices");
@@ -201,11 +196,6 @@ describe("budgetNoticeText", () => {
 
 describe("other model notices in notices-only", () => {
 	test("name no mirror", () => {
-		expect(overflowNotCompactedText(undefined)).toEndWith("so nothing was compacted. Ask the user to run /compact.");
-		expect(overflowNotCompactedText("/m")).toContain("editing /m");
-		expect(thresholdCancelledNoticeText(undefined)).not.toContain("edit");
-		expect(nativeCompactionText(false, "auto", true)).not.toContain("edits");
-		expect(nativeCompactionText(false, "auto")).toContain("model's own edits");
 		const capped = budgetFit(4_000, 500, 3_800, 4_200);
 		expect(capped.capped).toBe(true);
 		expect(budgetTooSmallNoticeText(capped)).toContain("keep the context mirror short");
@@ -213,101 +203,76 @@ describe("other model notices in notices-only", () => {
 	});
 });
 
-interface Harness {
-	hooks: Hooks;
-	directory: string;
-	toasts: string[];
+/** The system parts of one `context` request. */
+async function system(h: Harness) {
+	return (await request(h, v2Conversation())).system.map((part) => part.text);
 }
 
-async function load(options: Record<string, unknown>): Promise<Harness> {
-	const directory = tempDir("clm-notices-");
-	const toasts: string[] = [];
-	const input = {
-		directory,
-		worktree: directory,
-		client: { tui: { showToast: async ({ body }: { body: { message: string } }) => toasts.push(body.message) }, app: { log: async () => undefined } },
-	} as unknown as PluginInput;
-	const hooks = await server(input, { mirrorDir: join(directory, "mirrors"), ...options });
-	if (hooks.config) await hooks.config({} as never);
-	return { hooks, directory, toasts };
-}
-
-const mirrorFile = (h: Harness) => join(h.directory, "mirrors", `clm-${SESSION}`, "LIVE_CONTEXT.md");
-
-async function system(h: Harness, prompt: string[]) {
-	const output = { system: prompt };
-	await h.hooks["experimental.chat.system.transform"]!({ sessionID: SESSION, model: { limit: { context: 100_000, output: 8_000 } } as never }, output);
-	return output.system;
-}
-
-async function transform(h: Harness, messages: OcMessage[]) {
-	const output = { messages } as never as { messages: OcMessage[] };
-	await h.hooks["experimental.chat.messages.transform"]!({}, output as never);
-	return output.messages;
-}
-
+/** Runs a command; returns the prompt sent to the model, or else the text posted to the session. */
 async function command(h: Harness, name: string, args = "") {
-	const output = { parts: [{ type: "text", text: "template" }] } as never as { parts: Array<{ text: string }> };
-	await h.hooks["command.execute.before"]!({ command: name, sessionID: SESSION, arguments: args }, output as never);
-	return output.parts[0]!.text;
+	const posted = h.synthetic.length;
+	const prompted = h.prompts.length;
+	await h.commands.get(name)!.execute({ sessionID: SESSION, prompt: { text: args }, delivery: "queue" });
+	const prompt = h.prompts.slice(prompted).at(-1);
+	return prompt ? String(prompt.text) : h.synthetic.slice(posted).at(-1)!.text;
 }
 
-async function afterTool(h: Harness, args: Record<string, unknown>) {
-	const output = { title: "", output: "ok\n", metadata: {} };
-	await h.hooks["tool.execute.after"]!({ tool: "bash", sessionID: SESSION, callID: "call_x", args }, output);
-	return output.output;
+async function afterTool(h: Harness, input: Record<string, unknown>) {
+	const event = { tool: "bash", sessionID: SESSION, id: "call_x", input, status: "completed", result: { content: "ok\n" } };
+	await h.hooks.get("tool.execute.after")!(event);
+	return String(event.result.content);
 }
+
+/** Warnings and errors the plugin logged (OpenCode 2 has no toasts). */
+const pluginLog = (h: Harness) => {
+	const file = join(h.directory, "mirrors", "plugin.log");
+	return existsSync(file) ? readFileSync(file, "utf8") : "";
+};
 
 describe("notices-only through the plugin hooks", () => {
 	test("no protocol section; the steering document is still appended", async () => {
 		const brief = join(tempDir(), "brief.md");
 		writeFileSync(brief, "Keep the context small.");
 		const steered = await load({ ...NOTICES, steering: brief });
-		const prompt = await system(steered, ["base"]);
+		const prompt = await system(steered);
 		expect(prompt).toHaveLength(2);
 		expect(prompt[1]).toContain("Keep the context small.");
 		expect(prompt[1]).not.toContain("## Editable context");
 
 		const bare = await load(NOTICES);
-		expect(await system(bare, ["base"])).toEqual(["base"]);
+		expect(await system(bare)).toEqual(["You are OpenCode."]);
 	});
 
 	test("requests write no mirror, the receipt is silent, the trailer runs, /clm-compact refuses", async () => {
 		const h = await load({ ...NOTICES, budget: 20_000, trailer: true });
-		await system(h, ["base"]);
-		await transform(h, structuredClone(conversation()));
-		expect(existsSync(mirrorFile(h))).toBe(false);
-		const output = await afterTool(h, { command: `sed -i s/a/b/ ${mirrorFile(h)}` });
+		await request(h, v2Conversation());
+		expect(existsSync(mirrorPath(h))).toBe(false);
+		const output = await afterTool(h, { command: `sed -i s/a/b/ ${mirrorPath(h)}` });
 		expect(output).not.toContain("[CLM]");
 		expect(output).toMatch(/\[context: ~[\d,]+ of 20,000 tokens after this result\]$/);
 
 		const compact = await command(h, COMPACT_COMMAND);
 		expect(compact).toContain("[CLM] CLM runs in notices-only mode for this session, so the model cannot edit its context.");
-		expect(h.toasts.at(-1)).toContain("notices-only mode");
+		expect(h.prompts).toEqual([]);
+		expect(pluginLog(h).trim().split("\n").at(-1)).toContain("notices-only mode");
 		expect(await command(h, STATUS_COMMAND, "path")).toContain("CLM mirror: not used (mode notices-only)");
 		expect(await command(h, STATUS_COMMAND, "on")).toContain("notices-only mode");
 	});
 
 	test("/clm config mode switches a session from edit to notices-only", async () => {
 		const h = await load({});
-		const prompt = await system(h, ["base"]);
+		const prompt = await system(h);
 		expect(prompt[1]).toContain("## Editable context");
 		expect(await command(h, STATUS_COMMAND, "config mode notices")).toContain("CLM Mode: notices-only.");
-		expect(await system(h, ["base"])).toEqual(["base"]);
+		expect(await system(h)).toEqual(["You are OpenCode."]);
 		expect(await command(h, STATUS_COMMAND, "")).toContain("mode notices-only");
 	});
 });
 
-describe("panel and TUI surfaces", () => {
-	const timeline = { points: [{ tokens: 12_300, measured: true }], markers: [], peakTokens: 12_300, turnStarts: [] } as never;
-
-	test("footer, toast summary, details and settings rows", () => {
-		expect(footerText({ found: true, enabled: true, revision: 2, timeline, budget: 32_000, noticesOnly: true })).toBe("clm notices-only 12k / 32k · r2");
-		expect(footerText({ found: true, enabled: false, revision: 2, timeline, noticesOnly: true })).toBe("clm off · r2");
-
+describe("panel surfaces", () => {
+	test("details and settings rows", () => {
 		const model = buildPanelModel(files({ events: basicEvents }));
 		model.noticesOnly = true;
-		expect(statusSummary(model)).toStartWith("CLM on · mode notices-only · revision 2");
 
 		const base = { editing: true, settings: resolveSettings({}, {}, "/tmp") };
 		const effective = { editing: true, settings: resolveSettings({ mode: "notices-only" }, {}, "/tmp") };

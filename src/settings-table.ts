@@ -237,7 +237,7 @@ export const SETTINGS_TABLE: readonly SettingDescriptor[] = [
 		key: "compaction",
 		name: "compaction",
 		label: "OC compaction",
-		description: "OpenCode's automatic compaction: off turns it off (a provider overflow is then reported, not compacted); auto and on leave your config's compaction.auto (under auto the overflow guard keeps requests below OpenCode's threshold). Manual /compact always works. The flag is shared by every session of the server. Env: CLM_NATIVE_COMPACTION.",
+		description: "OpenCode's automatic compaction: auto keeps requests below OpenCode's threshold, so only a provider overflow compacts; on leaves the threshold in play; off cannot be set from a plugin (set compaction.auto false in opencode.json). Manual /compact always works. Env: CLM_NATIVE_COMPACTION.",
 		choices: ["auto", "off", "on"],
 		format: (values) => values.settings.compaction,
 		parse: (text) => ({ compaction: parseCompaction(text) }),
