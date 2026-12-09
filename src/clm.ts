@@ -147,10 +147,14 @@ const CHARS_PER_TOKEN = 4;
  */
 const MAX_CONVERSATION_SHARE = 0.25;
 
-/** Index after the pinned prefix: everything up to and including the first user message. */
+/**
+ * Index after the pinned prefix: everything up to and including the first user message. An
+ * OpenCode 2 compaction summary (a user message with `summary: true`) stays editable.
+ */
 export function pinnedCount(raw: readonly OcMessage[]): number {
 	const first = raw.findIndex((message) => message.info.role === "user");
-	return first < 0 ? 0 : first + 1;
+	if (first < 0) return 0;
+	return raw[first]!.info.summary === true ? first : first + 1;
 }
 
 /** The session a fork was made from, set by the host before the fork's first request. */

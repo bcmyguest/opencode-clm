@@ -35,6 +35,16 @@ describe("helpers", () => {
 	});
 });
 
+describe("pinned prefix after an OpenCode 2 compaction", () => {
+	test("a summary sent as the first user message stays editable; nothing before it is pinned", () => {
+		const summary = user("msg_s1", "<conversation-checkpoint>\nsummary\n</conversation-checkpoint>");
+		summary.info.summary = true;
+		const raw = [summary, ...conversation().slice(1)];
+		expect(pinnedCount(raw)).toBe(0);
+		expect(flatten(raw.slice(pinnedCount(raw))).map((message) => message.ocMessageID)[0]).toBe("msg_s1");
+	});
+});
+
 describe("session lifecycle", () => {
 	test("renders the mirror, commits the model's edit, and sends the edited context next", async () => {
 		const clm = await ClmSession.open(SESSION, settings());
