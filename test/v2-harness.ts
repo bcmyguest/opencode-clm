@@ -18,6 +18,8 @@ export interface Harness {
 	prompts: Array<Record<string, unknown>>;
 	metadata: Map<string, Record<string, unknown>>;
 	emit(event: { type: string; data: Record<string, unknown> }): Promise<void>;
+	/** RPC handlers by definition id (`ctx.rpc.register`). */
+	rpc: Map<string, Record<string, (input: unknown) => Promise<unknown>>>;
 	cleanup: (() => void) | void;
 }
 
@@ -34,6 +36,7 @@ export async function load(options: Record<string, unknown> = {}): Promise<Harne
 	let wake: (() => void) | undefined;
 	let posted = 0;
 	const registration = { dispose: async () => undefined };
+	const rpc: Harness["rpc"] = new Map();
 	const ctx: V2Context = {
 		location: { directory },
 		options: { mirrorDir: join(directory, "mirrors"), ...options },
@@ -57,6 +60,9 @@ export async function load(options: Record<string, unknown> = {}): Promise<Harne
 		skill: {
 			transform: async (callback) => (callback({ add: (skill) => skills.push(skill), get: () => undefined }), registration),
 		},
+		rpc: {
+			register: async (definition, handlers) => (rpc.set(definition.id, handlers as never), registration),
+		},
 		model: { list: async () => ({ data: [{ providerID: "p", id: "m", limit: { context: 100_000, output: 8_000 } }] }) },
 		event: {
 			subscribe: ({ signal }) => ({
@@ -75,7 +81,7 @@ export async function load(options: Record<string, unknown> = {}): Promise<Harne
 		wake?.();
 		await Bun.sleep(5);
 	};
-	return { directory, hooks, commands, tools, skills, synthetic, prompts, metadata, emit, cleanup };
+	return { directory, hooks, commands, tools, skills, synthetic, prompts, metadata, emit, cleanup, rpc };
 }
 
 export function conversation(big = "x".repeat(400)): V2Message[] {

@@ -21,7 +21,7 @@
  * instead of by switching OpenCode's compaction off per request; `on` leaves the threshold in
  * play; `off` cannot be done by a plugin and is logged. Server plugins have no toasts: problems
  * and OpenCode's compactions go to `<mirrorDir>/plugin.log`, compactions also to `/clm status`.
- * No TUI panel.
+ * The TUI panel (tui.ts) reads and changes settings through the RPC channel registered below.
  */
 import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -32,6 +32,8 @@ import { ClmSession, pinnedCount } from "./clm.ts";
 import { COMPACT_COMMAND, STATUS_COMMAND } from "./commands.ts";
 import { oneToolText, ToolCallCounter } from "./compaction.ts";
 import { annotateArgs, ANNOTATE_DESCRIPTION, ANNOTATE_TOOL, continuityTools, recallArgs, RECALL_DESCRIPTION, RECALL_TOOL } from "./continuity.ts";
+import { CHANNEL, type ChannelReply } from "./channel.ts";
+import { channelHandler } from "./channel-server.ts";
 import { checkSessionID, createHost, describe, type SessionRecord, type ToastVariant } from "./host.ts";
 import { flatten } from "./opencode.ts";
 import { fromV2, toV2, type V2Message, type V2Tokens } from "./opencode-v2.ts";
@@ -98,6 +100,8 @@ export interface V2Context {
 	};
 	readonly model: { list(): Promise<{ data?: Array<{ providerID: string; id: string; limit?: { context?: number; input?: number; output?: number } }> } | undefined> };
 	readonly event: { subscribe(options: { signal: AbortSignal }): AsyncIterable<{ type?: string; created?: number; data?: Record<string, any> }> };
+	/** Plugin RPC: the TUI channel (src/channel.ts). Absent in hosts without it. */
+	readonly rpc?: { register(definition: typeof CHANNEL, handlers: { request(input: unknown): Promise<ChannelReply> }): Promise<unknown> };
 }
 
 /** The bundled skill as an OpenCode 2 `Skill.Info`. */
@@ -382,6 +386,16 @@ export async function setup(ctx: V2Context): Promise<(() => void) | void> {
 			});
 		});
 	}
+
+	// The TUI panel's channel (src/channel.ts): reads and setting changes with no model turn.
+	await ctx.rpc?.register(CHANNEL, {
+		request: channelHandler({
+			host,
+			mirrorDir: settings.mirrorDir,
+			directory,
+			exists: async (sessionID) => Boolean(await ctx.session.get({ sessionID })),
+		}),
+	});
 
 	if (settings.skill) {
 		const skill = bundledSkill();

@@ -23,10 +23,12 @@
   ],
   "main": "./index.ts",
   "exports": {
-    ".": "./index.ts"
+    ".": "./index.ts",
+    "./tui": "./tui.ts"
   },
   "files": [
     "index.ts",
+    "tui.ts",
     "src/**/*.ts",
     ".agents/skills/clm-context/**",
     "steering/**",
@@ -51,9 +53,19 @@
   "dependencies": {
     "zod": "^4.1.8"
   },
+  "peerDependencies": {
+    "@opentui/core": ">=0.9.13"
+  },
+  "peerDependenciesMeta": {
+    "@opentui/core": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@opencode/plugin": "2.5.0",
+    "@opentui/core": "0.9.13",
     "@types/bun": "1.4.4",
+    "@xterm/headless": "6.0.0",
     "typescript": "7.0.2"
   }
 }

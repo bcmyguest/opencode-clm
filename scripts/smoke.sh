@@ -150,10 +150,10 @@ if node -e '
 	const [p] = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
 	const manifest = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 	const files = p.files.map((f) => f.path).sort();
-	const required = ["index.ts", ".agents/skills/clm-context/SKILL.md", "steering/house-brief.md", "LICENSE", "NOTICE", "README.md", "CHANGELOG.md", "package.json"];
-	const isSrc = (f) => /^src\/(panel\/)?[^/]+\.ts$/.test(f) && !/\.test\.ts$/.test(f);
+	const required = ["index.ts", "tui.ts", ".agents/skills/clm-context/SKILL.md", "steering/house-brief.md", "LICENSE", "NOTICE", "README.md", "CHANGELOG.md", "package.json"];
+	const isSrc = (f) => /^src\/((panel|tui)\/)?[^/]+\.ts$/.test(f) && !/\.test\.ts$/.test(f);
 	const bad = required.filter((f) => !files.includes(f)).map((f) => `missing ${f}`);
-	for (const dir of ["src/", "src/panel/"]) if (!files.some((f) => isSrc(f) && f.startsWith(dir) && !f.slice(dir.length).includes("/"))) bad.push(`missing ${dir}*.ts`);
+	for (const dir of ["src/", "src/panel/", "src/tui/"]) if (!files.some((f) => isSrc(f) && f.startsWith(dir) && !f.slice(dir.length).includes("/"))) bad.push(`missing ${dir}*.ts`);
 	for (const f of files) if (!required.includes(f) && !isSrc(f)) bad.push(`unexpected file shipped: ${f}`);
 	const deps = Object.keys(manifest.dependencies ?? {});
 	if (deps.join() !== "zod") bad.push(`runtime dependencies are ${JSON.stringify(deps)}, expected ["zod"]`);
