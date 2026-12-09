@@ -132,6 +132,34 @@ function convertible(message: V2Message): boolean {
  * count of an assistant message (from `session.step.ended`), which the core's budget
  * calibration reads as `info.tokens`.
  */
+/** A stored message's times in ms (`SessionMessage.Info.time`). */
+export interface MessageTime {
+	created: number;
+	completed?: number;
+}
+
+/** Milliseconds from a number, Date, ISO string or Effect `DateTime` (`epochMillis`). */
+function millis(value: unknown): number | undefined {
+	if (typeof value === "number" && Number.isFinite(value)) return value;
+	if (value instanceof Date) return value.getTime();
+	if (typeof value === "string") return Number.isFinite(Date.parse(value)) ? Date.parse(value) : undefined;
+	if (value && typeof value === "object" && typeof (value as { epochMillis?: unknown }).epochMillis === "number") return (value as { epochMillis: number }).epochMillis;
+	return undefined;
+}
+
+/** Message id to times, from `session.context`'s stored messages. */
+export function messageTimes(stored: readonly unknown[]): Map<string, MessageTime> {
+	const times = new Map<string, MessageTime>();
+	for (const message of stored) {
+		const { id, time } = (message ?? {}) as { id?: unknown; time?: { created?: unknown; completed?: unknown } };
+		const created = millis(time?.created);
+		if (typeof id !== "string" || created === undefined) continue;
+		const completed = millis(time?.completed);
+		times.set(id, completed === undefined ? { created } : { created, completed });
+	}
+	return times;
+}
+
 export function fromV2(messages: readonly V2Message[], sessionID: string, usage?: (messageID: string) => V2Tokens | undefined): V2View {
 	const view: V2View = { sessionID, messages: [], origin: new Map(), byId: new Map(), parts: new Map(), opaque: [] };
 	const pending: Opaque[] = [];

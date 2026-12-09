@@ -43,6 +43,7 @@ export async function load(options: Record<string, unknown> = {}): Promise<Harne
 		session: {
 			get: async ({ sessionID }) => ({ id: sessionID, time: { created: 1 }, metadata: metadata.get(sessionID) ?? {} }),
 			update: async ({ sessionID, metadata: next }) => void metadata.set(sessionID, next ?? {}),
+			context: async () => [],
 			prompt: async (input) => void prompts.push(input),
 			synthetic: async (input) => {
 				synthetic.push(input);

@@ -51,6 +51,8 @@ export interface SessionHarness {
 export async function loadSession(session: {
 	get(input: { sessionID: string }): Promise<any>;
 	update?(input: { sessionID: string; metadata?: Record<string, unknown> }): Promise<unknown>;
+	/** The stored messages `session.context` returns (ids and times); none when omitted. */
+	context?(input: { sessionID: string }): Promise<unknown[]>;
 }): Promise<SessionHarness> {
 	const directory = tempDir("clm-v2-session-");
 	const mirrorDir = join(directory, "mirrors");
@@ -66,6 +68,7 @@ export async function loadSession(session: {
 				updates.push(input);
 				return session.update?.(input);
 			},
+			context: session.context ?? (async () => []),
 			prompt: async () => undefined,
 			synthetic: async () => ({}),
 			hook: async (name, callback) => (hooks.set(name, callback), registration),

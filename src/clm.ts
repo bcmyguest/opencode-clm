@@ -153,6 +153,16 @@ export function pinnedCount(raw: readonly OcMessage[]): number {
 	return first < 0 ? 0 : first + 1;
 }
 
+/** The session a fork was made from, set by the host before the fork's first request. */
+export interface ForkOrigin {
+	sessionID: string;
+	directory: string;
+	/** The fork's creation time (ms), when OpenCode reported it. */
+	created?: number;
+	/** Stored message times by id, where request messages carry none (OpenCode 2). */
+	times?: ReadonlyMap<string, { created: number; completed?: number }>;
+}
+
 export interface ObservedRequest {
 	tokens: number;
 	/** Position of the reporting assistant message in the raw OpenCode history. */
@@ -239,7 +249,7 @@ export class ClmSession {
 	 * (a fork, `Session.fork` copies metadata). The first transform restores the newest of the
 	 * origin's checkpoints whose source the forked history still contains, then clears it.
 	 */
-	forkOrigin?: { sessionID: string; directory: string; /** The fork's creation time (ms), when OpenCode reported it. */ created?: number };
+	forkOrigin?: ForkOrigin;
 	/** The origin's annotations from cloned session metadata (a fork without a mirror); used when the origin's store yields none. */
 	forkPersisted?: LiveContextAnnotation[];
 	/** Set when a fork's first request copied annotations in; the plugin then persists them (no mirror). */
@@ -1108,7 +1118,7 @@ export class ClmSession {
 	 * point is the newest completion among the messages created before the fork itself
 	 * (OpenCode keeps message times in a fork); newer messages are the fork's own.
 	 */
-	private async copyForkAnnotations(origin: { sessionID: string; directory: string; created?: number }, raw: readonly OcMessage[], effective: readonly LiveContextMessage[]): Promise<void> {
+	private async copyForkAnnotations(origin: ForkOrigin, raw: readonly OcMessage[], effective: readonly LiveContextMessage[]): Promise<void> {
 		let annotations: LiveContextAnnotation[] = [];
 		try {
 			annotations = await new AnnotationStore(origin.directory).list();
@@ -1122,9 +1132,10 @@ export class ClmSession {
 		if (annotations.length === 0) return;
 		let cutoff: number | undefined;
 		for (const { info } of raw) {
-			const created = Number(info.time?.created ?? 0);
+			const time = origin.times?.get(info.id) ?? info.time;
+			const created = Number(time?.created ?? 0);
 			if (origin.created !== undefined && created >= origin.created) continue;
-			const end = Number(info.time?.completed ?? 0) || created;
+			const end = Number(time?.completed ?? 0) || created;
 			if (cutoff === undefined || end > cutoff) cutoff = end;
 		}
 		const copied = forkAnnotations(annotations, effective, { sessionId: this.sessionID, ...(cutoff !== undefined ? { cutoff } : {}) });

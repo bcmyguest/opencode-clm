@@ -36,7 +36,7 @@ import { CHANNEL, type ChannelReply } from "./channel.ts";
 import { channelHandler } from "./channel-server.ts";
 import { checkSessionID, createHost, describe, type SessionRecord, type ToastVariant } from "./host.ts";
 import { flatten } from "./opencode.ts";
-import { fromV2, toV2, type V2Message, type V2Tokens } from "./opencode-v2.ts";
+import { fromV2, messageTimes, toV2, type V2Message, type V2Tokens } from "./opencode-v2.ts";
 import { systemGuidance } from "./presentation.ts";
 import { resolveSettings, SKILLS_DIR } from "./settings.ts";
 import { loadSteeringDocument, steeringPromptSection, type SteeringDocument } from "./steering.ts";
@@ -83,6 +83,8 @@ export interface V2Context {
 	readonly session: {
 		get(input: { sessionID: string }): Promise<any>;
 		update(input: { sessionID: string; metadata?: Record<string, unknown> }): Promise<unknown>;
+		/** The stored messages OpenCode would send, with ids and times. */
+		context(input: { sessionID: string }): Promise<readonly unknown[]>;
 		prompt(input: Record<string, unknown>): Promise<unknown>;
 		synthetic(input: { sessionID: string; text: string; description?: string; resume?: boolean; delivery?: "queue" | "steer" }): Promise<{ id?: string } | undefined>;
 		hook(name: "context" | "compaction", callback: (event: ContextEvent) => Promise<void> | void): Promise<Registration>;
@@ -238,9 +240,25 @@ export async function setup(ctx: V2Context): Promise<(() => void) | void> {
 		clm.scope = { ...clm.scope, systemTokens: clm.textTokens(event.system.map((part) => part.text).join("\n")) };
 	};
 
+	/**
+	 * A fork's first request: request messages carry no times, so the fork point comes from the
+	 * stored messages (`session.context`). Unreadable, the fork's annotations are carried unbounded.
+	 */
+	const forkTimes = async (clm: ClmSession, sessionID: string) => {
+		const origin = clm.forkOrigin;
+		if (origin?.created === undefined) return;
+		try {
+			origin.times = messageTimes(await ctx.session.context({ sessionID }));
+		} catch (error) {
+			log("warn", `could not read the message times of fork ${sessionID}, so it carries all of its origin's annotations: ${describe(error)}`);
+			delete origin.created;
+		}
+	};
+
 	/** The core's transform over the event's messages, written back in place. */
 	const transform = async (clm: ClmSession, event: ContextEvent) => {
 		const observed = usage.get(event.sessionID);
+		await forkTimes(clm, event.sessionID);
 		const view = fromV2(event.messages, event.sessionID, (id) => (observed?.id === id ? observed.tokens : undefined));
 		compactable.set(event.sessionID, flatten(view.messages.slice(pinnedCount(view.messages))).length > 0);
 		const result = await clm.transform(view.messages);

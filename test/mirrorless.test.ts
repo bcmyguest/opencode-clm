@@ -35,6 +35,8 @@ interface LoadOptions {
 	metadata?: Record<string, unknown>;
 	/** The session's creation time. */
 	created?: number;
+	/** The stored messages `session.context` returns (ids and times). */
+	stored?: unknown[];
 	/** Delay of each `session.get` answer in turn (ms); 2 after the list runs out. */
 	getDelays?: number[];
 }
@@ -55,6 +57,7 @@ async function load(options: Record<string, unknown>, extra: LoadOptions = {}): 
 				await Bun.sleep(extra.getDelays?.shift() ?? 2);
 				return info;
 			},
+			context: async () => extra.stored ?? [],
 			update: async ({ metadata: next }) => {
 				await Bun.sleep(2);
 				for (const key of Object.keys(metadata)) delete metadata[key];
@@ -460,16 +463,16 @@ describe("annotations persisted in OpenCode's session metadata", () => {
 		expect(metadata).toEqual({ clm: { origin: SESSION }, other: 1 });
 	});
 
-	// Skipped: src bug on OpenCode 2. fromV2 gives every message `time.created: 0`, so copyForkAnnotations drops every origin annotation (see history.test.ts).
-	test.skip("a fork without a mirror applies the fork-point cutoff to the origin's persisted set", async () => {
+	test("a fork without a mirror applies the fork-point cutoff to the origin's persisted set", async () => {
 		const source = tempDir();
 		const at = (ms: number) => new AnnotationStore(source, { now: () => new Date(ms) });
 		const make = (ms: number, title: string) => at(ms).create({ sessionId: "ses_origin", blockId: "2-0123456789ab", revision: 0, message: { role: "user", content: title, timestamp: 1 } as never, title, reason: "r", futureAction: "n", retention: "continuity" });
 		await make(2, "Before the fork");
 		await make(10, "After the fork");
 		const metadata: Record<string, unknown> = { clm: { origin: "ses_origin", annotations: persistAnnotations(await new AnnotationStore(source).list()) } };
-		// The fork was created at 5 ms.
-		const h = await load({}, { prepare: blocked, metadata, created: 5 });
+		// The fork was created at 5 ms; its copied messages completed by 4 ms.
+		const stored = [{ id: "msg_u1", time: { created: 1 } }, { id: "msg_a1", time: { created: 2, completed: 3 } }, { id: "msg_a2", time: { created: 3, completed: 4 } }];
+		const h = await load({}, { prepare: blocked, metadata, created: 5, stored });
 		const sent = text((await transform(h, structuredClone(v2Conversation()))).messages);
 		expect(sent).toContain("Before the fork");
 		expect(sent).not.toContain("After the fork");

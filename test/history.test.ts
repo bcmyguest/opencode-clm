@@ -265,8 +265,11 @@ describe("annotations carried into a fork (R3)", () => {
 });
 
 describe("fork stamp in OpenCode's session metadata", () => {
-	async function load(metadata: Record<string, unknown> | undefined, created?: number) {
-		return loadSession({ get: async ({ sessionID }) => ({ id: sessionID, metadata, ...(created !== undefined ? { time: { created } } : {}) }) });
+	async function load(metadata: Record<string, unknown> | undefined, created?: number, stored: () => readonly OcMessage[] = () => []) {
+		return loadSession({
+			get: async ({ sessionID }) => ({ id: sessionID, metadata, ...(created !== undefined ? { time: { created } } : {}) }),
+			context: async () => stored().map(({ info }) => ({ id: info.id, time: info.time })),
+		});
 	}
 
 	test("an unstamped session is stamped with its own id; other metadata keys are kept", async () => {
@@ -292,11 +295,10 @@ describe("fork stamp in OpenCode's session metadata", () => {
 		expect(h.updates).toEqual([{ sessionID: SESSION, metadata: { clm: { origin: SESSION } } }]);
 	});
 
-	// Skipped: src bug on OpenCode 2. fromV2 gives every message `time.created: 0`, so
-	// copyForkAnnotations computes cutoff 0 whenever the fork's creation time is known and drops
-	// every origin annotation (clm.ts copyForkAnnotations, opencode-v2.ts fromV2).
-	test.skip("the fork's creation time bounds the annotations it carries", async () => {
-		const h = await load({ clm: { origin: "ses_origin" } }, 5);
+	test("the fork's creation time bounds the annotations it carries", async () => {
+		// Request messages carry no times; the plugin reads them from `session.context`.
+		let stored: OcMessage[] = [];
+		const h = await load({ clm: { origin: "ses_origin" } }, 5, () => stored);
 		const base = settings({ mirrorDir: h.mirrorDir });
 		const origin = await ClmSession.open("ses_origin", base);
 		const { raw2 } = await twoRevisions(origin, viaV2("ses_origin"));
@@ -307,6 +309,7 @@ describe("fork stamp in OpenCode's session metadata", () => {
 		await create(10, "after the fork");
 		// The fork's own new prompt, created after the fork, does not move the fork point.
 		const forked = [...forkOf(raw2, SESSION), { ...conversation()[0]!, info: { ...conversation()[0]!.info, id: "msg_new", time: { created: 20 } } }];
+		stored = forked;
 		const sent = JSON.stringify(await h.transform(ocToV2(forked)));
 		expect(sent).toContain("before the fork");
 		expect(sent).not.toContain("after the fork");
