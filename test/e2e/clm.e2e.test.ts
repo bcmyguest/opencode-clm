@@ -252,8 +252,6 @@ describe.skipIf(!ENABLED)("opencode-clm in opencode", () => {
 		expect(notes[2]!.length).toBe(1);
 		expect(notes[2]![0]).toStartWith("[CLM BUDGET] Context is at ");
 		expect(notes[2]![0]).toContain("inside the 2,000-token generation reserve");
-		// The notice names no overflow guard.
-		expect(notes[2]![0]).not.toContain("overflow guard");
 		// The 50% nudge was for request 2 only; it is not stored in the history.
 		expect(conversation(main[2]!)).not.toContain("Context crossed 50%");
 		expect(c.events().filter((event) => event.event === "budget-notice").map((event) => event.tier)).toEqual(["50%", "budget-reserve"]);

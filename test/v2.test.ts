@@ -123,14 +123,14 @@ describe("context hook", () => {
 
 	test("a reply with an error, a zero-size request or another provider is not OpenCode's measure", async () => {
 		const usage = { input: 82_000, output: 10, reasoning: 0, cache: { read: 0, write: 0 } };
-		for (const data of [
-			{ finish: "error", tokens: usage },
-			{ finish: "stop", tokens: { ...usage, input: 0 } },
-		]) {
-			const h = await load();
-			await h.emit({ type: "session.step.ended", data: { sessionID: SESSION, assistantMessageID: "msg_a2", ...data } });
-			expect(JSON.stringify((await request(h, conversation())).messages)).not.toContain("Compact your live context now");
-		}
+		const failed = await load();
+		await failed.emit({ type: "session.step.ended", data: { sessionID: SESSION, assistantMessageID: "msg_a2", finish: "error", tokens: usage } });
+		expect(JSON.stringify((await request(failed, conversation())).messages)).not.toContain("Compact your live context now");
+		// A zero-size reply keeps the earlier measured one: 82k reported for msg_a1 still counts.
+		const zero = await load();
+		await zero.emit({ type: "session.step.ended", data: { sessionID: SESSION, assistantMessageID: "msg_a1", finish: "tool-calls", tokens: usage } });
+		await zero.emit({ type: "session.step.ended", data: { sessionID: SESSION, assistantMessageID: "msg_a2", finish: "stop", tokens: { input: 0, output: 10, reasoning: 0, cache: { read: 0, write: 0 } } } });
+		expect(JSON.stringify((await request(zero, conversation())).messages.at(-1))).toContain("Compact your live context now");
 		const other = await load();
 		await other.emit({ type: "session.step.started", data: { sessionID: SESSION, assistantMessageID: "msg_a2", model: { providerID: "elsewhere", id: "m" } } });
 		await other.emit({ type: "session.step.ended", data: { sessionID: SESSION, assistantMessageID: "msg_a2", finish: "stop", tokens: usage } });
@@ -139,6 +139,16 @@ describe("context hook", () => {
 		await same.emit({ type: "session.step.started", data: { sessionID: SESSION, assistantMessageID: "msg_a2", model: { providerID: "p", id: "m" } } });
 		await same.emit({ type: "session.step.ended", data: { sessionID: SESSION, assistantMessageID: "msg_a2", finish: "stop", tokens: usage } });
 		expect(JSON.stringify((await request(same, conversation())).messages)).toContain("Compact your live context now");
+	});
+
+	test("the prompt must fit min(input, context), the window OpenCode compacts against", async () => {
+		// Context 50k, input 100k: OpenCode's window is 50k, its threshold 34k.
+		const limit = { context: 50_000, input: 100_000, output: 4_000 };
+		const fits = await load({}, limit);
+		expect(JSON.stringify((await request(fits, conversation("x".repeat(120_000)))).messages.at(-1))).toContain("Compact your live context now");
+		// About 47k: past the threshold, but the prompt and its headroom no longer fit in 50k.
+		const full = await load({}, limit);
+		expect(JSON.stringify((await request(full, conversation("x".repeat(184_000)))).messages)).not.toContain("Compact your live context now");
 	});
 
 	test("after a revision change outside a request, the reported usage is stale and only the estimate counts", async () => {

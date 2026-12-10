@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 
 import { ClmSession } from "../src/clm.ts";
 import { flatten } from "../src/opencode.ts";
-import { fromV2, toV2, type V2Message } from "../src/opencode-v2.ts";
+import { fromV2, openCodeEstimate, toV2, type V2Message } from "../src/opencode-v2.ts";
 import { SESSION, settings } from "./fixtures.ts";
 import { blockId, replaceBody } from "./helpers.ts";
 
@@ -159,5 +159,27 @@ describe("ClmSession over OpenCode 2 messages", () => {
 		const results = out2.filter((message) => message.role === "tool").map((message) => message.content[0]!.result.value);
 		expect(results).toEqual(["[summary: 400 x's]", "small output"]);
 		expect(out2.at(-1)!.role).toBe("user"); // notices travel as one user note
+	});
+});
+
+describe("openCodeEstimate: OpenCode 2.2.6's per-part estimate", () => {
+	const tool = (result: unknown): V2Message => ({ role: "tool", content: [{ type: "tool-result", id: "c", name: "read", result }] });
+	const cases: Array<[string, V2Message, number]> = [
+		["text: 8 chars", { role: "user", content: [{ type: "text", text: "abcdefgh" }] }, 2],
+		["reasoning: 4 chars", { role: "assistant", content: [{ type: "reasoning", text: "abcd" }] }, 1],
+		["tool call: name + JSON input, 17 chars rounded", { role: "assistant", content: [{ type: "tool-call", id: "c", name: "read", input: { path: "/a" } }] }, 4],
+		["tool result as a string: 40 chars", tool({ type: "text", value: "x".repeat(40) }), 10],
+		["tool result as JSON: {\"a\":1}, 7 chars rounded", tool({ type: "json", value: { a: 1 } }), 2],
+		["tool result as a content list, rounded item by item, with an image", tool({ type: "content", value: [{ type: "text", text: "y".repeat(6) }, { type: "text", text: "z".repeat(6) }, { type: "media", mime: "image/png" }] }), 2 + 2 + 1500],
+		["image attachment", { role: "user", content: [{ type: "media", media: { mediaType: "image/jpeg" } }] }, 1500],
+		["PDF attachment", { role: "user", content: [{ type: "media", media: { mediaType: "application/pdf" } }] }, 2000],
+		["other attachment", { role: "user", content: [{ type: "media", media: { mediaType: "text/csv" } }] }, 0],
+	];
+	for (const [name, message, expected] of cases) {
+		test(name, () => expect(openCodeEstimate([message])).toBe(expected));
+	}
+
+	test("sums across messages", () => {
+		expect(openCodeEstimate(cases.map(([, message]) => message))).toBe(cases.reduce((total, [, , expected]) => total + expected, 0));
 	});
 });

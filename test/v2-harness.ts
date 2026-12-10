@@ -23,7 +23,7 @@ export interface Harness {
 	cleanup: (() => void) | void;
 }
 
-export async function load(options: Record<string, unknown> = {}): Promise<Harness> {
+export async function load(options: Record<string, unknown> = {}, limit: { context: number; output: number; input?: number } = { context: 100_000, output: 8_000 }): Promise<Harness> {
 	const directory = tempDir("clm-v2-");
 	const hooks = new Map<string, Callback>();
 	const commands = new Map<string, any>();
@@ -64,7 +64,7 @@ export async function load(options: Record<string, unknown> = {}): Promise<Harne
 		rpc: {
 			register: async (definition, handlers) => (rpc.set(definition.id, handlers as never), registration),
 		},
-		model: { list: async () => ({ data: [{ providerID: "p", id: "m", limit: { context: 100_000, output: 8_000 } }] }) },
+		model: { list: async () => ({ data: [{ providerID: "p", id: "m", limit }] }) },
 		event: {
 			subscribe: ({ signal }) => ({
 				async *[Symbol.asyncIterator]() {
