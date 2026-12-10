@@ -10,7 +10,7 @@ export function at(seconds: number): string {
 }
 
 export function request(estimated: number, seconds: number, extra: Partial<ClmEvent> = {}): ClmEvent {
-	return { at: at(seconds), event: "request", n: 0, revision: 0, raw: 1, sent: 1, blocks: 1, withheld: 0, estimated, calibration: 1, notices: [], ...extra };
+	return { at: at(seconds), event: "request", n: 0, revision: 0, raw: 1, sent: 1, blocks: 1, estimated, calibration: 1, notices: [], ...extra };
 }
 
 export function accepted(revision: number, seconds: number, before?: number, after?: number): ClmEvent {

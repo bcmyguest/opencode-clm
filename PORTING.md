@@ -6,9 +6,9 @@ a private plugin (same author as this repo) whose upstream-harness wording was l
 CC BY-NC; every model-facing sentence here is rewritten so the package stays MIT.
 
 Blocks 1–9 and 0.2.0-n were ported against OpenCode 1.18 and name its hooks; the package
-now targets OpenCode 2 only. The OpenCode 1 entry point (`server` in index.ts), the TUI
-plugin (`tui.ts`, `src/tui/*`, `src/panel/keys.ts`) and its server channel (`src/channel.ts`)
-were removed; [OpenCode 2](#opencode-2) maps each OpenCode 1 hook to its replacement.
+now targets OpenCode 2 only. The OpenCode 1 server entry point was removed; this branch ships
+the OpenCode 2 TUI plugin (`tui.ts`, `src/tui/*`) and its server channel (`src/channel.ts`).
+[OpenCode 2](#opencode-2) maps each server hook to its replacement.
 
 Work went one block at a time: a subagent ported the block with bun tests, a second
 subagent reviewed it against the pi-clm original and the OpenCode plugin API.
@@ -18,14 +18,14 @@ subagent reviewed it against the pi-clm original and the OpenCode plugin API.
 | 1 | `types.ts`, `context-document.ts`, `policy.ts` (shrink check) | `src/types.ts`, `src/context-document.ts`, `src/policy.ts` | render / parse / apply, tool-group repair, stable nonce. `policy.ts` holds the edit gate (`fit` / `shrink` / `none`); pi-clm's conservative-mode protected indexes and `PressureTracker` are not ported (OpenCode port is CLM mode only; budget tiers replace pressure tiers). Gate default differs from pi-clm, whose CLM mode has no size gate: here CLM mode defaults to `fit` (growth accepted while within budget − reserve; with no valid limit it accepts everything), and `shrink` accepts same-size edits (pi-clm required savings ≥ 1; `minSavings` removed). An edited tool result stays a `toolResult` with new output (pi-clm turns it into a note). |
 | 2 | `mirror-store.ts`, `mirror-guard.ts` | same names | private atomic mirror file; classify tool calls that touch it. OpenCode 1.18 tool names: `bash`, `edit`, `write`, `read`, `apply_patch` (`patchText` headers). |
 | 3 | `budget.ts` | `src/budget.ts` | budget, tiers, nudge text (rewritten), `EstimateCalibrator`. Defaults differ from pi-clm: a budget of 50% of the model window minus its output limit (32,000 tokens while the window is unknown) and 25/50/75% tiers (pi-clm: model window and 50/75/90%). The estimate alone governs tiers. Env readers (`budgetPolicyFromEnv`, `estimateFactorFromEnv`) move to `settings.ts` (block 7). |
-| 4 | `overflow.ts`, `observation.ts` | same names | overflow guard (withhold oldest new tool results to files); per-result observation cap, off by default. The guard limit has no `window − 4096` ceiling (that models pi-ai's `max_tokens` clamp); the model's output limit is subtracted from the window instead. |
+| 4 | `overflow.ts`, `observation.ts` | `src/observation.ts` | the overflow guard is retired, as upstream 1.2.0 retired it (`overflow.ts` deleted); legacy `guard` and `CLM_OVERFLOW` settings are ignored. The per-result observation cap remains off by default. |
 | 5 | `projection.ts`, `state.ts` | same names | checkpoint digest, prefix validation, persisted revision. Pi stores revisions as session entries; OpenCode has no plugin session store, so state lives in `state.json` in the session directory. The digest leaves tool-result content out and the checkpoint stores OpenCode message ids, so OpenCode's prune keeps it valid and a revert invalidates it. `recoverProjectionFromRetryErrors` is not ported: the flattener drops failed assistant messages, so the mismatch it repairs cannot occur. |
 | 6 | `continuity.ts` | `src/continuity.ts` + tools registered in `src/v2.ts` | pin / continuity / archive annotations and recall, exposed as OpenCode tools. Stored in `annotations.jsonl`. |
 | 7 | `settings.ts`, `steering.ts`, `compact.ts`, `presentation.ts`, `steering/house-brief.md` | same names | plugin options (`["opencode-clm", {…}]` in opencode.json) → `CLM_*` env → defaults; `skill` and `commands` are options only. Default mirror parent `<project>/.opencode/clm`. Per-session overrides arrive in 0.2.0 (block 3 of 0.2.0 below). `presentation.ts` is written fresh; `house-brief.md` is byte-identical to pi-clm's. |
-| 8 | `src/index.ts` (lifecycle) | `src/opencode.ts`, `src/clm.ts` | OpenCode `{info, parts}` ⇄ flat messages; per-request commit / project / guard / render / notices. OpenCode has no `turn_end` hook: the edit is committed at the start of the next request. The first user message is pinned outside the mirror. One estimator, chars/4 × `estimateFactor` × calibration, in tokens; the budget estimate counts the system prompt and tool schemas once their sizes are known (pi counts the system prompt), and calibration runs only when both sizes are known. The gate limit is budget − reserve minus the system prompt, tool schemas, pinned and continuity tokens. A pruned tool output inside an accepted revision is sent with the revision's text. Edited tool results stay `toolResult` parts with new output. Checkpoint history: `src/history.ts` (parity round). |
+| 8 | `src/index.ts` (lifecycle) | `src/opencode.ts`, `src/clm.ts` | OpenCode `{info, parts}` ⇄ flat messages; per-request commit / project / render / notices; tool results are no longer withheld. OpenCode has no `turn_end` hook: the edit is committed at the start of the next request. The first user message is pinned outside the mirror. One estimator, chars/4 × `estimateFactor` × calibration, in tokens; the budget estimate counts the system prompt and tool schemas once their sizes are known (pi counts the system prompt), and calibration runs only when both sizes are known. The gate limit is budget − reserve minus the system prompt, tool schemas, pinned and continuity tokens. A pruned tool output inside an accepted revision is sent with the revision's text. Edited tool results stay `toolResult` parts with new output. Checkpoint history: `src/history.ts` (parity round). |
 | 9 | `index.ts`, `src/index.ts` (hooks, commands), `skills/live-context/SKILL.md` | `index.ts`, `.agents/skills/clm-context/SKILL.md` | OpenCode 1 hooks (now src/v2.ts, see [OpenCode 2](#opencode-2)): `experimental.chat.messages.transform`, `experimental.chat.system.transform`, `experimental.session.compacting`, `tool.definition` (tool schema sizes), `tool.execute.after` (edit verdict appended to bash output), `command.execute.before`, `config` (commands, `skills.paths`), `tool` (`clm_annotate`, `clm_recall`). `/clm` replaces the command text and costs a model turn, because OpenCode cannot cancel a command. Helper agents (title, summary, compaction) get no protocol text. Hooks fail open: a throwing transform sends the raw history, a failing command prints `[CLM] /<name> failed: <reason>`. A `clm` or `clm-compact` command the user already defined is kept and left alone. pi-clm registers its skill only outside CLM mode, because that skill teaches the shrink-only protocol; `clm-context` teaches this port's CLM protocol, so it is on by default and `skill: false` restores pi-clm's behaviour. |
 | 0.2.0-1 | `timeline.ts`, `diff.ts`, `viewer.ts` (view model shape) | `src/panel/timeline.ts`, `src/panel/diff.ts`, `src/panel/lines.ts`, `src/panel/model.ts`, `src/panel/files.ts`, `src/session-files.ts` | panel data layer, pure. pi builds the timeline from session entries; here `buildPanelModel` reads the session directory (`events.jsonl`, `state.json`, `snapshot.json`, `revisions/rN.json`). Chart and diff emit styled spans (theme tones) instead of ANSI. Bar size: the server's provider measure (input + cache read + cache write) where pi uses `totalTokens`. Extra marker kind `compacted`; `projection-reset` shows as a reset. The 400/60-row diff bounds move from `viewer.ts` into `diff.ts`. |
-| 0.2.0-2 | `viewer.ts` (pages, `handleInput`) | `src/panel/view.ts`, `src/panel/command.ts` (`src/panel/keys.ts`, `src/tui/*`, `tui.ts` removed) | the `/clm` panel as an OpenCode 1 **TUI plugin**, removed with OpenCode 1 support; `src/panel/text.ts` still renders its pages as text for `/clm overview\|input\|edits\|settings`. OpenCode 1.18 loads TUI plugins from `tui.json` (`exports["./tui"]`) in a runtime separate from the server plugin; they can register routes, key layers in their own mode, slash rows and dialogs, and draw opentui renderables. The panel is a full-screen route (pi: an overlay at 62% height). Same four pages, key table and help rows, plus `r` reload. Typed `/clm …` lines are caught by a key interceptor before the prompt submits, so they cost no model turn; only `/clm reset` reaches the server command (since 0.2.0-3; `on` and `off` set the `editing` override in the TUI). Since the parity round `/clm reset` is turn-free too: the TUI publishes a `tui.command.execute` event that the server plugin's `event` hook handles (`src/channel.ts`); the same channel carries settings changes and session-file reads under `opencode attach`. No JSX: OpenCode's Solid compile step skips `node_modules`. |
+| 0.2.0-2 | `viewer.ts` (pages, `handleInput`) | `src/panel/view.ts`, `src/panel/command.ts`, `src/panel/keys.ts`, `src/tui/*`, `tui.ts` | the `/clm` panel as an OpenCode 2 TUI plugin; `src/panel/text.ts` also renders its pages as text for `/clm overview\|input\|edits\|settings`. The panel is a full-screen route (pi: an overlay at 62% height). Same four pages, key table and help rows, plus `r` reload. OpenCode 2 has no key intercept, so the TUI completes typed `/clm …` lines on Tab (`src/tui/complete.ts`); a submitted `/clm` line costs no model turn. The TUI publishes a `tui.command.execute` event that the server plugin's `event` hook handles (`src/channel.ts`); the same channel carries settings changes and session-file reads under `opencode attach`. |
 | 0.2.0-3 | `settings.ts` (descriptor table, overrides), `/clm config` in `src/index.ts` | `src/settings-table.ts`, `src/overrides.ts`, `src/atomic.ts`, `src/commands.ts`, `src/tui/intercept.ts` (removed); `src/clm.ts` and `index.ts` (refresh, snapshot.json, revisions/rN.json) | per-session settings. Pi appends overrides as session entries and restores the newest on the branch; here they live in `overrides.json`, written by the TUI and the server command and re-read by the server before each request. Thirteen settings (pi's `compaction`, `one-tool` and `trailer` since the parity round); `editing` replaces state.json's flag for `/clm on|off`. The server writes `snapshot.json` every request and `revisions/rN.json` at accept, for the panel. The server `/clm config` prints the settings as text, and `/clm overview|input|edits` print those pages as text at width 72, as pi-clm does outside its TUI. |
 
 Blocks 1–9 are 0.1.0; rows `0.2.0-n` are the 0.2.0 blocks.
@@ -48,9 +48,8 @@ Not ported, by reason (OpenCode v1.18.34 source, from the OpenCode 1 port; items
   plugin completes inline instead: Tab on a `/clm …` line (`src/tui/complete.ts`).
 - **Chosen differently.** Without the TUI plugin, `/clm` costs one model turn: OpenCode
   cannot cancel a command's prompt short of failing it (`session/prompt.ts:1460`). With the
-  TUI plugin typed `/clm` lines cost none. `compaction: auto` pauses threshold compaction
-  per request (OpenCode has no cancel hook): the flag is off only for a request that can
-  reach OpenCode's threshold, which also turns off overflow recovery for that request.
+  TUI plugin typed `/clm` lines cost none. `compaction: auto` prompts the model to compact
+  its mirror near OpenCode's threshold (`src/v2.ts`), and OpenCode's threshold compaction stays the fallback.
 - **Without a usable mirror directory** the session runs as pi-clm's store-less mode
   (raw history, continuity, size notice), from a private temp directory. Its annotations
   survive a restart in OpenCode's session metadata (bounded), `clm_annotate` cannot create
@@ -105,12 +104,47 @@ schemas use `zod`. Checked against OpenCode 2.1.1.
 | `session.idle` / `session.error` / `session.compacted` events, `info.tokens` | `event.subscribe` | `session.execution.*` end a pending `/clm-compact`; `session.step.ended` carries the provider count (`tokens`) per assistant message, attached as `info.tokens`. |
 | `client.session.get/update` | `session.get/update` | `fork.sessionID` names a fork's origin directly; the metadata stamp stays as the fallback. |
 | model `limit` in `chat.system.transform` | `model.list()` | read per request. |
-| `compaction.auto` flipped per request (K1) | budget kept under OpenCode's threshold | OpenCode 2's compaction settings are internal, but its threshold (window − max(15%, 16k), `calculateCeiling`) is measured on the provider's count of the request as sent, i.e. CLM's projected context. With `auto`, the core gets that reserve as its output share, so a `window` budget and the guard end below the threshold and threshold compaction never fires; overflow recovery stays OpenCode's, as in pi-clm. `on` skips the clamp; `off` is logged as impossible. A user `compaction.buffer` is not visible to plugins. |
+| Pi automatic CLM compaction | `session.hook("context")` | OpenCode 2 checks its threshold (window − max(15%, 16k for windows of 32k or more)) before the context hook runs, on the last reply's reported usage plus an estimate of the messages after it. CLM measures the same way (or uses its own estimate if larger) and injects its compaction prompt when the request plus the largest growth seen between two requests (at least 4,096, at most half the threshold) reaches the threshold, repeats for up to four requests, and leaves native threshold compaction as fallback. `compaction: on` disables the CLM prompt; `off` is logged as impossible. A user `compaction.buffer` is not visible to plugins. |
 
-Not ported to OpenCode 2: the TUI panel (OpenCode 2's TUI plugin API differs) and toasts
-(server plugins have no TUI channel; `<mirrorDir>/plugin.log` instead).
+Not ported to OpenCode 2: toasts (server plugins have no TUI channel;
+`<mirrorDir>/plugin.log` instead).
 
 Recommended paper-parity configuration for the plugin entry: `"budget": "window"`
 (upstream defaults to 50% of the window minus its output limit; the paper's harness
 budgets the window minus `max_tokens`), and for paper-faithful runs `/clm config
 one-tool on`, `/clm config trailer on`, `/clm config cap 10000:0.5`.
+
+## Upstream sync outcomes: `d7ab949` and `a48ecde`
+
+- **Ported from v1.1.0:** mirror validation now reports malformed current-nonce headers and
+  warns when a well-formed header from an older nonce is treated as ordinary text. The
+  diagnostic is bounded to three lines, each truncated at 160 characters.
+- **Already present in this OpenCode branch:** provider input accounting includes input,
+  cache-read and cache-write tokens, excluding output. Generated output is now carried into
+  overview bucket descriptions separately. The prompt guidance is appended as a system part
+  (`src/v2.ts`), and compaction summarizes the edited context in the compaction hook
+  (`src/v2.ts`).
+- **Ported:** continuity annotations precede editable mirror blocks in CLM mode, keeping their
+  serialized prefix position stable across appended turns. The store-less path is unchanged.
+- **Ported:** automatic CLM compaction starts from the context hook when the request plus
+  the largest growth seen between two requests (at least 4,096 tokens, capped at half the threshold) reaches OpenCode's threshold, tells the model the prompt is automatic and what follows if it is ignored, repeats the prompt while an edit is pending, and stops after four
+  requests. The overflow guard is retired, as upstream 1.2.0 retired it; legacy `guard` and
+  `CLM_OVERFLOW` inputs are silently ignored. OpenCode's threshold compaction remains the fallback.
+- **Budget percentage difference:** this port accepts `CLM_BUDGET=80%`, resolves a percentage
+  against the model window minus its output limit, and uses a 32,000-token fallback while the
+  window is unknown. Upstream uses `floor(window × p / 100)` and has no fixed budget when the
+  window is unknown. Plugin options take precedence over environment variables; upstream's
+  settings file order is file then environment. See module row 3 above for the default budget.
+- **Not porting Pi projection recovery:** OpenCode checkpoints are anchored by stored
+  message IDs and timestamps; Pi's retry-error and failed-session-write history cases do not
+  map to OpenCode's request lifecycle. The existing fail-closed recovery remains in place.
+- **Not porting banner/header APIs:** OpenCode server plugins have no equivalent header API
+  or first-run marker lifecycle. `/clm about` has no existing text-only command requirement.
+- **Not porting Pi settings files, stats recorder, replay scripts, and RL examples:** global
+  defaults already come from the plugin entry in the global `opencode.json`, with plugin
+  options taking precedence over environment variables. The optional stats recorder is
+  deferred because its consumer scripts read Pi session files; OpenCode's existing request
+  events do not record prefix reuse. Pi session replay/statistics scripts and CI/release
+  changes do not apply.
+- **Not porting metadata, lockfile, license-holder, compatibility, and release changes:**
+  these describe the Pi package and its workflows, not this OpenCode package.

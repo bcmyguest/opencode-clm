@@ -25,15 +25,15 @@ describe("settingsView", () => {
 		const model = buildPanelModel(files({ events: basicEvents }));
 		const base = { editing: true, settings: resolveSettings({}, {}, "/tmp") };
 		const view = settingsView({ base, effective: base }, model);
-		expect(view.rows.map((row) => row.key)).toEqual(["editing", "budget", "reserve", "reminders", "reminder-cooldown", "gate", "guard", "compaction", "cap", "steering", "mode", "one-tool", "trailer", "compact-prompt", "reasoning"]);
+		expect(view.rows.map((row) => row.key)).toEqual(["editing", "budget", "reserve", "reminders", "reminder-cooldown", "gate", "compaction", "cap", "steering", "mode", "one-tool", "trailer", "compact-prompt", "reasoning"]);
 		expect(view.rows[0]).toMatchObject({ value: "on", choices: ["on", "off"] });
 		expect(view.rows[1]?.placeholder).toBeDefined();
 		expect(view.summary.at(-1)).toMatch(/^Files mirror /);
 		expect(view.changed).toEqual([]);
 
-		const effective = { editing: false, settings: resolveSettings({ budget: "20k", guard: "off" }, {}, "/tmp") };
+		const effective = { editing: false, settings: resolveSettings({ budget: "20k" }, {}, "/tmp") };
 		const changed = settingsView({ base, effective }, model, { warning: "w" });
-		expect(changed.changed).toEqual(["editing", "budget", "guard"]);
+		expect(changed.changed).toEqual(["editing", "budget"]);
 		expect(changed.rows.find((row) => row.key === "budget")).toMatchObject({ value: "20k", changed: true });
 		expect(changed.rows.find((row) => row.key === "budget")!.description).toContain("Default: 50%.");
 		expect(changed.warning).toBe("w");
@@ -64,10 +64,12 @@ describe("settings size line", () => {
 		expect(sizeLine(point)).toBe("Size last request ~900 (estimate)");
 	});
 
-	test("the guard line says compaction off has no effect", () => {
-		const off = { editing: true, settings: resolveSettings({ compaction: "off" }, {}, "/tmp") };
-		expect(detailLines(off, { budgetInfo: { limit: 30_000, tooSmall: false } })).toEqual([
-			"Guard withholds the oldest tool results above 30k · compaction off has no effect (set compaction.auto false in opencode.json)",
+	test("the compaction line states the mode", () => {
+		const detail = (compaction: "auto" | "on" | "off") => detailLines({ editing: true, settings: resolveSettings({ compaction }, {}, "/tmp") }, { budgetInfo: { limit: 30_000, tooSmall: false } });
+		expect(detail("auto")).toEqual(["Compact at OpenCode's threshold the model compacts first, OpenCode's compaction is the fallback"]);
+		expect(detail("on")).toEqual(["Compact OpenCode's automatic compaction, unchanged"]);
+		expect(detail("off")).toEqual([
+			"Compact OpenCode's automatic compaction off has no effect (set compaction.auto false in opencode.json)",
 		]);
 	});
 });

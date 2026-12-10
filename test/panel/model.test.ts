@@ -35,6 +35,11 @@ describe("timeline from events", () => {
 		expect(gaps.points.map((p) => [p.tokens, p.measured])).toEqual([[100, false], [250, true], [400, true]]);
 	});
 
+	test("timeline points carry generated output tokens", () => {
+		const timeline = buildTimeline([request(100, 1), request(100, 2, { observedPrevious: 90, observedOutput: 17 })]);
+		expect(timeline.points[0]?.outputTokens).toBe(17);
+	});
+
 	test("the newest request takes the host count only from a reply completed after it was sent", () => {
 		// While the reply streams, the newest count is the previous reply's: not used.
 		expect(buildTimeline(basicEvents, latest(4000, 4)).points.at(-1)).toMatchObject({ tokens: 6800, measured: false });

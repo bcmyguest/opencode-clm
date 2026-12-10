@@ -40,10 +40,10 @@ By hand, add it to the `plugins` list of `opencode.json`; options go on the entr
 
 `/clm` never costs a model turn: its reply is posted to the session and shown at once (the
 model reads it at its next turn). It works the same over ACP (editors such as Zed or Devin
-list `/clm` and `/clm-compact`). Compaction behaves as in the paper (`compaction: auto`):
-OpenCode compacts on its own at about 85% of the model window, so CLM keeps its budget below
-that point and OpenCode only steps in when the provider rejects a request as too long.
-`compaction: on` lets OpenCode compact at its threshold; `off` is not possible from a plugin
+list `/clm` and `/clm-compact`). With `compaction: auto`, CLM asks for a mirror edit when
+the request plus the largest growth seen between two requests (at least 4,096 tokens, capped at half the threshold) reaches OpenCode's threshold, and repeats that prompt for up to four requests.
+OpenCode compacts at its threshold if the edit does not reduce the context. `compaction: on`
+uses that OpenCode fallback without a CLM prompt; `off` is not possible from a plugin
 (set `"compaction": { "auto": false }` in opencode.json). In the TUI, `/clm` opens an
 interactive panel with the same four pages, and typed `/clm …` lines run in the TUI without
 a model turn. The server plugin has no toasts: warnings, errors and OpenCode's compactions go
@@ -59,7 +59,7 @@ to `<mirrorDir>/plugin.log`, and `/clm status` shows the last compaction.
 | `/clm-compact [instructions]` | ask the model to compact its own context now; anything you add (e.g. what to keep) is passed along. The result shows on the **edits** page |
 | `/clm on` / `off` / `reset` / `path` | enable, use raw context, discard the accepted revision, show the mirror's path |
 | `/clm budget [value]` | show or change the budget, the same as `/clm config budget`: a share of the model window (default `50%`), tokens (`64k`), or `window` |
-| `/clm config mode notices-only` | keep the budget notices, reminders and overflow guard but take away editing: no mirror, no protocol prompt, raw history. For comparing "telling the model its budget" with "letting it edit"; `/clm config mode edit` switches back |
+| `/clm config mode notices-only` | keep budget notices and reminders but take away editing: no mirror, no protocol prompt, raw history. For comparing "telling the model its budget" with "letting it edit"; `/clm config mode edit` switches back |
 
 ## Benchmarks
 
@@ -100,7 +100,7 @@ trained models. Hosted APIs are untested.
 ## Docs
 
 - [How it works](docs/how-it-works.md) — the mirror, what runs without the model, the panel, model and server support, safety.
-- [Configuration](docs/configuration.md) — every setting (editing, budget, reserve, reminders, reminder-cooldown, gate, guard, compaction, cap, steering, mode, one-tool, trailer, compact-prompt, reasoning), plugin options and environment variables.
+- [Configuration](docs/configuration.md) — every setting (editing, budget, reserve, reminders, reminder-cooldown, gate, compaction, cap, steering, mode, one-tool, trailer, compact-prompt, reasoning), plugin options and environment variables.
 - [Architecture](docs/architecture.md) — modules, session files, design notes, known limitations.
 - [Development](docs/development.md) — setup, checks, the integration suites, releasing.
 

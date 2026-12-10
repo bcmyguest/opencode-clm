@@ -1,4 +1,4 @@
-// `mode notices-only`: budget notices, reminders and the guard without a mirror or edits.
+// `mode notices-only`: budget notices and reminders without a mirror or edits.
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -83,7 +83,7 @@ describe("notices-only requests", () => {
 	});
 
 	test("reminders fire with the notices-only wording", async () => {
-		const clm = await ClmSession.open(SESSION, settings({ ...NOTICES, budget: 2000, reserve: 100, guard: "off" }));
+		const clm = await ClmSession.open(SESSION, settings({ ...NOTICES, budget: 2000, reserve: 100 }));
 		const half = joined((await clm.transform(conversation("x".repeat(4000)))).notices);
 		expect(half).toContain("[CLM BUDGET] Context crossed 50% of a 2,000-token budget");
 		expect(half).toContain("tokens remain; the final reminder comes at 1,900 tokens.");
@@ -95,18 +95,6 @@ describe("notices-only requests", () => {
 		expect(reserve).toContain("inside the 100-token generation reserve.");
 		expect(reserve).not.toContain("Edit ");
 		expect(reserve).not.toContain("mirror");
-	});
-
-	test("the overflow guard withholds above budget − reserve, with a notice that names no edit", async () => {
-		const clm = await ClmSession.open(SESSION, settings({ ...NOTICES, budget: 1500, reserve: 100, remindAt: "off" }));
-		const result = await clm.transform(conversation("x".repeat(20000)));
-		expect(String(toolOutput(result.messages[1], "call_1"))).toStartWith("[clm overflow guard] bash#call_1");
-		expect(result.reading!.estimated).toBeLessThanOrEqual(1400);
-		const notice = joined(result.notices);
-		expect(notice).toContain("Overflow guard");
-		expect(notice).toContain("Re-read only the parts you need");
-		expect(notice).not.toContain("mirror");
-		expect(notice).not.toContain("edit your context");
 	});
 
 	test("the observation cap still applies", async () => {
@@ -168,7 +156,7 @@ describe("notices-only requests", () => {
 		await clm.transform(conversation());
 		const text = statusText(clm.status());
 		expect(text).toContain("mirror: not used (mode notices-only)");
-		expect(text).toContain("mode notices-only: budget notices and the overflow guard run");
+		expect(text).toContain("mode notices-only: budget notices run");
 		expect(statusLine(clm.status())).toStartWith("CLM r0 · mode notices-only · ");
 		const edit = await ClmSession.open("ses_edit", settings());
 		expect(statusLine(edit.status())).not.toContain("mode");
@@ -178,19 +166,17 @@ describe("notices-only requests", () => {
 
 describe("budgetNoticeText", () => {
 	const reading: BudgetReading = { budget: 10_000, reserve: 500, source: "config", estimated: 8_000, calibration: 1 } as BudgetReading;
-	test("notices-only drops the mirror and keeps measurement, budget, remainder and guard", () => {
+	test("notices-only drops the mirror and keeps measurement, budget and remainder", () => {
 		const tier = { label: "75%", tokens: 7_500 } as never;
 		const edit = budgetNoticeText(reading, tier, "/m/LIVE_CONTEXT.md");
-		const notices = budgetNoticeText(reading, tier, undefined, 9_500, { noticesOnly: true });
+		const notices = budgetNoticeText(reading, tier, undefined, { noticesOnly: true });
 		expect(edit).toContain("You may reorganize /m/LIVE_CONTEXT.md");
 		expect(notices).toBe(
 			"[CLM BUDGET] Context crossed 75% of a 10,000-token budget: estimated 8,000 tokens for the next request; " +
-				"provider-reported size of the previous request unknown. 2,000 tokens remain; the final reminder comes at 9,500 tokens. " +
-				"Above 9,500 tokens the overflow guard holds back the oldest new tool results and saves them to files.",
+				"provider-reported size of the previous request unknown. 2,000 tokens remain; the final reminder comes at 9,500 tokens.",
 		);
-		const quarter = budgetNoticeText(reading, { label: "50%", tokens: 5_000 } as never, undefined, 9_500, { noticesOnly: true });
+		const quarter = budgetNoticeText(reading, { label: "50%", tokens: 5_000 } as never, undefined, { noticesOnly: true });
 		expect(quarter).not.toContain("Summaries");
-		expect(quarter).not.toContain("overflow guard");
 	});
 });
 
@@ -198,7 +184,7 @@ describe("other model notices in notices-only", () => {
 	test("name no mirror", () => {
 		const capped = budgetFit(4_000, 500, 3_800, 4_200);
 		expect(capped.capped).toBe(true);
-		expect(budgetTooSmallNoticeText(capped)).toContain("keep the context mirror short");
+		expect(budgetTooSmallNoticeText(capped)).toContain("Keep the context mirror short");
 		expect(budgetTooSmallNoticeText(capped, { noticesOnly: true })).not.toContain("mirror");
 	});
 });
@@ -276,7 +262,7 @@ describe("panel surfaces", () => {
 
 		const base = { editing: true, settings: resolveSettings({}, {}, "/tmp") };
 		const effective = { editing: true, settings: resolveSettings({ mode: "notices-only" }, {}, "/tmp") };
-		expect(detailLines(effective, model)).toContain("Mode notices-only: budget notices and the guard run; no mirror, the model cannot edit its context");
+		expect(detailLines(effective, model)).toContain("Mode notices-only: budget notices run; no mirror, the model cannot edit its context");
 		expect(detailLines(base, model).some((line) => line.startsWith("Mode"))).toBe(false);
 		const view = settingsView({ base, effective }, model);
 		expect(view.rows.find((row) => row.key === "mode")).toMatchObject({ value: "notices-only", changed: true, choices: ["edit", "notices-only"] });

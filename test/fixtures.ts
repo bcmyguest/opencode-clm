@@ -87,7 +87,7 @@ export function tempDir(prefix = "clm-session-"): string {
 
 /** Settings rooted in a fresh temp project; `mirrorDir` defaults to `<project>/.opencode/clm`. */
 export function settings(extra: Record<string, unknown> = {}) {
-	return resolveSettings({ ...extra }, {}, tempDir());
+	return resolveSettings(extra, {}, tempDir());
 }
 
 export function toolOutput(message: OcMessage | undefined, callID: string): unknown {

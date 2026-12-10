@@ -62,9 +62,9 @@ context hook         prepare: model limits from model.list(), tool schema sizes 
                      2. measure the newest provider-reported input (calibration, fixed overhead)
                      3. effective = checkpoint.messages ++ raw suffix; rebase after a
                         compaction; drop the checkpoint on any other prefix mismatch
-                     4. hide reasoning if configured; observation cap; overflow guard
+                     4. hide reasoning if configured; observation cap
                      5. render effective → mirror file (atomic write)
-                     6. append notices: last edit outcome, reset, overflow, continuity size,
+                     6. append notices: last edit outcome, reset, continuity size,
                         budget reminder
                      7. write pinned ++ effective ++ continuity ++ notices back into the
                         event's messages in place; replace snapshot.json; log a `request` event
@@ -75,10 +75,10 @@ tool execute.after   a tool call that wrote the mirror gets a dry-run verdict ap
 
 `mode notices-only` skips steps 1 and 5 and the checkpoint part of step 3: nothing is
 committed or rendered, the accepted checkpoint (if any) stays in `state.json` but is not
-applied, and the effective context is the raw history (reasoning view, cap and guard
+applied, and the effective context is the raw history (reasoning view and cap
 still apply). There is no baseline, so the mirror verdict stays silent and `/clm-compact`
-refuses. Notices use wording without the mirror (`budgetNoticeText` and the overflow,
-too-small and compaction notices take a notices-only variant). Ignoring the checkpoint
+refuses. Notices use wording without the mirror (`budgetNoticeText`, the too-small
+and compaction notices take a notices-only variant). Ignoring the checkpoint
 rather than dropping it makes the mode switch reversible: back in `edit` the checkpoint
 applies again while it still matches the history, and a compaction signal received
 meanwhile is held until then so the rebase can still happen.
@@ -180,6 +180,11 @@ current headers but with headers or a metadata line from another copy of the mir
 old copy written back, and is rejected. Metadata rejections quote the exact first line
 expected.
 
+Malformed headers for the current nonce are rejected with the offending lines (up to three,
+truncated at 160 characters) and the standalone-line format. A structurally valid header from
+an older nonce is not a block boundary; the edit can still apply, with a diagnostic explaining
+that its text remains ordinary block content.
+
 **Edit gate.** The `gate` setting decides whether an edit that grows the context is
 accepted. `fit` (the default) accepts growth while the edited context stays within its
 share of budget − reserve (the system prompt, tool schemas, pinned task and continuity
@@ -260,8 +265,7 @@ window minus its output limit (`contextFraction`, default 50%; `FALLBACK_BUDGET`
 while the window is unknown), a token count capped by that same base, or `window` for all
 of it; the reserve (default 2,048) is generation headroom. A fallback reading
 (`source: "fallback"`) taken while `model.list()` has not reported the request's model
-(`limitsKnown` false) is a placeholder that the next request replaces: the overflow guard
-withholds nothing against it (`guardLimit()` is undefined), the fit gate measures against
+(`limitsKnown` false) is a placeholder that the next request replaces: the fit gate measures against
 no limit, the size trailer is omitted, and `BudgetTracker` is not consulted, so no reminder
 fires and no tier is marked fired. A model that reports no window keeps the fallback,
 which then applies in full. Reminders fire at 25/50/75% of
@@ -296,31 +300,15 @@ provider measurement replaces them. If budget − reserve − overhead leaves le
 + reserve (capped by the model window), with a one-time warning in `plugin.log` and a notice. The overhead is
 stored in `state.json`, so the raise survives a restart.
 
-## 7a. Overflow guard
+## 7a. Retired overflow guard
 
-`src/overflow.ts`. Applied in the transform after the observation cap and before
-rendering, when the estimated request (fixed overhead + pinned task + continuity + notices
-+ effective messages) exceeds budget − reserve. Unlike pi-clm there is no
-`window − 4096` ceiling: that one models a Pi `max_tokens` clamp OpenCode does not have.
-The model's output limit is subtracted from the window instead (§7).
-
-Tool results in the raw suffix (after the last accepted edit) are replaced, **oldest
-first**, one at a time, by a note of the same `toolResult` role and `toolCallId` — so
-tool-call pairing stays legal — until the estimate fits or no candidates remain. Oldest
-first is essential: the result the model just requested (typically a re-read of a withheld
-file) must stay visible, otherwise withholding becomes a loop. Each note states the tool,
-call id, approximate tokens, the limit, and the path of a file under
-`<session dir>/withheld/` holding the full text (uncapped, when the observation cap cut
-it). Notes are cached per source message (identical objects across calls, never withheld
-again), raw history is untouched, tools are never re-run, and a
-`[CLM BUDGET] Overflow guard …` notice lists what happened. The model's accepted
-projection is never withheld from; if the estimate is still over after all candidates,
-the notice says so. `guard: off` (`CLM_OVERFLOW`) disables the guard.
+New sessions leave tool results in context, as upstream pi-clm 1.2.0 does: no code withholds
+them. Legacy `guard` and `CLM_OVERFLOW` inputs are ignored. The budget fit gate still validates proposed mirror
+edits; OpenCode's native threshold compaction handles context that reaches its limit.
 
 **Calibration.** `EstimateCalibrator` (budget.ts) records the raw estimate of every
 request sent and, when the provider reports that request's size, updates a factor
-(≥ 1, EMA, capped at 4) applied to all subsequent estimates — reminders, guard, gate and
-notices. It learns only from same-scope estimates: with the overhead measured, the
+(≥ 1, EMA, capped at 4) applied to all subsequent estimates — reminders, gate and notices. It learns only from same-scope estimates: with the overhead measured, the
 conversation against the provider count minus the overhead; otherwise only once both hook
 sizes are known. It restarts at 1 when the provider-measured overhead arrives, and with
 each process. `estimateFactor` (`CLM_ESTIMATE_FACTOR`, 1–4) is a separate fixed multiplier
@@ -339,7 +327,7 @@ strategy; the protocol text stays protocol-only.
 
 `src/observation.ts`: an optional per-tool-result character cap (`CLM_OBSERVATION_CAP`)
 applied to the *effective* messages in the transform, after the reasoning view and before
-the overflow guard. Oversized results keep a head (80 % by default; `10000:0.5` is the
+request rendering. Oversized results keep a head (80 % by default; `10000:0.5` is the
 paper's 5k+5k) and a tail with an omission marker stating how much was cut; the minimum
 cap is 200 characters. Capped objects are cached per source message so repeated
 transforms yield identical objects; the stored tool part is untouched, and an unchanged
@@ -350,7 +338,7 @@ capped block is persisted in its capped form when an edit is accepted.
 `src/settings.ts` resolves the plugin options (the entry's `options` in the `plugins` list of `opencode.json`), then
 environment variables, then defaults, once at load; an invalid value fails the plugin with
 the setting's name. `src/settings-table.ts` is the one table of the fifteen settings a session
-can change — editing, budget, reserve, reminders, reminder cooldown, edit gate, overflow guard, compaction,
+can change — editing, budget, reserve, reminders, reminder cooldown, edit gate, compaction,
 observation cap, steering, mode, one-tool, trailer, compact prompt, reasoning — with each one's label, description, choices,
 formatting and parsing; values parse with the same functions as options and environment
 variables. `enabled`, `mirrorDir`, `estimateFactor`, `skill`, `commands` and
@@ -410,7 +398,7 @@ pi-clm does outside its TUI:
   `src/panel/diff.ts` (line diff with word-level emphasis inside changed pairs). The
   display is bounded (400 rows for edited messages, 60 for removed or added, 2,000
   characters per line) with an explicit "diff preview truncated" row.
-- **settings** — sizes, calibration, the guard limit, the steering document and the
+- **settings** — sizes, calibration, the fit-gate limit, the steering document and the
   annotation counts (from `annotations.jsonl`) above the settings of §7c
   (`src/panel/settings-view.ts`).
 
@@ -457,7 +445,6 @@ key intercept and no server-side toasts, so the TUI toasts its own confirmations
 | `checkpoints/rN.json` | server | the newest 8 accepted checkpoints, for restore after a revert or into a fork |
 | `snapshot.json` | server | replaced on every request: sizes, budget, calibration, steering, the effective input with a preview per message, and the server's base settings |
 | `overrides.json` | server | per-session setting changes (§7c) |
-| `withheld/` | server | tool outputs held back by the overflow guard |
 | `requests/nN.json` | server | transformed requests, with `dumpRequests` only |
 
 - The session directory contains conversation data and should be treated as sensitive
@@ -489,7 +476,6 @@ src/mirror-store.ts          session directory, atomic mirror writes, stale-dire
 src/mirror-guard.ts          classify tool calls that read or write the mirror
 src/budget.ts                budget resolution, tiers, notices, budgetFit, calibration
 src/observation.ts           per-tool-result cap in the effective context
-src/overflow.ts              overflow guard: withhold the oldest tool results above the limit
 src/compaction.ts            one-tool counter and text, size trailer
 src/steering.ts              steering document loading and prompt section
 steering/                    shipped steering documents (house-brief.md)
@@ -539,7 +525,7 @@ part of the mirror. Trackers, ledgers and notes can therefore exist without inve
 roles or granting them authority.
 
 **One estimator, two size numbers.** chars/4 × `estimateFactor` × calibration, in tokens,
-serves the gate, tiers, guard and notices. The provider's own count arrives one request
+serves the gate, tiers and notices. The provider's own count arrives one request
 late. Both are shown and labelled, and the estimate is calibrated against the count (§7a).
 
 **Checkpoints survive prune.** The digest excludes tool-result content (§6).
@@ -562,7 +548,7 @@ come from `events.jsonl`, so the `/clm` pages work on resume without extra persi
   `execute.after` handler skips calls whose status is `error`. `one-tool` counts calls in
   arrival order.
 - When `model.list()` does not report the request's model, the model window does not cap
-  the budget, a percentage budget (the default) is 32,000 tokens (the guard, the fit gate,
+  the budget, a percentage budget (the default) is 32,000 tokens (the fit gate,
   reminders and the size trailer stand down); with `budget: "window"` the request has no
   budget reading.
 - Tool sizes are estimated from each definition's name, description and JSON input
@@ -576,11 +562,14 @@ come from `events.jsonl`, so the `/clm` pages work on resume without extra persi
 - A setting changed while a request runs applies from the next request.
 - Tool backends on another machine or in a container cannot see the mirror.
 - The `compaction` setting cannot switch OpenCode 2's compaction: its settings are internal.
-  OpenCode compacts once the provider's count of a request reaches window − max(15% of the
-  window, 16,000 tokens) (`calculateCeiling`; a user `compaction.buffer` is not visible to
-  plugins). Under `auto` the session takes that reserve as its output share, so a `window`
-  budget and the guard keep requests below the threshold and only a provider overflow
-  compacts, as in pi-clm. `on` leaves the threshold in play. `off` has no effect and is
+  Before each request, and before the context hook, OpenCode compacts once the last reply's
+  reported usage plus an estimate of the messages after it reaches window − max(15% of the
+  window, 16,000 tokens for windows of 32k or more) (a user `compaction.buffer` is not visible
+  to plugins). Under `auto`, CLM measures the same way and prompts for a mirror edit when the
+  request plus the largest growth seen between two requests (at least 4,096 tokens) reaches
+  the threshold, so the prompt goes out a request before OpenCode would compact,
+  and repeats for up to four requests; native compaction remains the fallback. `on` leaves
+  the native threshold without a CLM prompt. `off` has no effect and is
   logged; `"compaction": { "auto": false }` in opencode.json turns compaction off.
 - No server-side toasts: warnings go to `plugin.log`; the TUI plugin toasts its own
   confirmations.

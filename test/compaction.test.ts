@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { ClmSession } from "../src/clm.ts";
-import { oneToolText, sizeTrailer, ToolCallCounter } from "../src/compaction.ts";
+import { AUTO_COMPACT_HEADROOM, nativeCompactionThreshold, oneToolText, reportedTokens, RequestGrowth, sizeTrailer, ToolCallCounter } from "../src/compaction.ts";
 import { resolveSettings } from "../src/settings.ts";
 import { applyOverrides, sanitizeOverrides, settingDescriptor, settingsAsOverrides } from "../src/settings-table.ts";
 import { conversation, SESSION, settings, toolOutput } from "./fixtures.ts";
@@ -134,5 +134,29 @@ describe("hooks", () => {
 		const plain = await load({ budget: "32k" });
 		await request(plain, v2Conversation());
 		expect(await after(plain, "y", {})).toBe("y");
+	});
+});
+
+describe("automatic compaction trigger", () => {
+	test("OpenCode 2.2.6's threshold: window − max(15%, 16k for windows of 32k or more), window = min(input, context)", () => {
+		expect(nativeCompactionThreshold({ context: 40_000 })).toBe(24_000);
+		expect(nativeCompactionThreshold({ context: 200_000 })).toBe(170_000);
+		expect(nativeCompactionThreshold({ context: 20_000 })).toBe(17_000);
+		expect(nativeCompactionThreshold({ context: 200_000, input: 100_000 })).toBe(84_000);
+		expect(nativeCompactionThreshold({})).toBeUndefined();
+	});
+
+	test("reported tokens add input, cache, output and reasoning, as OpenCode measures", () => {
+		expect(reportedTokens({ input: 1000, output: 20, reasoning: 5, cache: { read: 300, write: 40 } })).toBe(1365);
+		expect(reportedTokens({})).toBe(0);
+	});
+
+	test("the margin is the largest growth between requests, at least the headroom, at most half the threshold", () => {
+		const growth = new RequestGrowth();
+		expect(growth.observe("a", 6_000, 24_000)).toBe(AUTO_COMPACT_HEADROOM);
+		expect(growth.observe("a", 16_000, 24_000)).toBe(10_000);
+		expect(growth.observe("a", 9_000, 24_000)).toBe(10_000);
+		expect(growth.observe("a", 40_000, 24_000)).toBe(12_000);
+		expect(growth.observe("b", 1_000, 24_000)).toBe(AUTO_COMPACT_HEADROOM);
 	});
 });

@@ -18,7 +18,6 @@ export interface ClmSettings {
 	enabled: boolean;
 	budget: BudgetPolicyConfig;
 	gate: EditGate;
-	guard: "withhold" | "off";
 	/** Per-result cap on tool output in the effective context; `maxCharacters` undefined = off. */
 	observationCap: ObservationCapPolicy;
 	/** Parent directory of the per-session mirror directories. */
@@ -38,9 +37,9 @@ export interface ClmSettings {
 	/** Write every transformed request to `<session dir>/requests/nN.json` (debugging). */
 	dumpRequests: boolean;
 	/**
-	 * OpenCode's automatic compaction (`compaction.auto`): `off` turns it off; `auto` pauses it
-	 * while the guard enforces a budget (src/compaction.ts); `on` leaves the user's config value
-	 * (pi's names). Manual /compact always works.
+	 * OpenCode's automatic compaction (`compaction.auto`): `auto` prompts the model to compact
+	 * near OpenCode's threshold and keeps OpenCode's compaction as the fallback; `on` leaves the
+	 * user's config value; `off` has no effect on OpenCode 2 (warned at startup). Manual /compact always works.
 	 */
 	compaction: CompactionMode;
 	/** Run only the first tool call of each model response (paper-harness parity). */
@@ -49,7 +48,7 @@ export interface ClmSettings {
 	trailer: boolean;
 	/**
 	 * `edit`: the model edits its context through the mirror. `notices-only`: no mirror, no
-	 * protocol prompt and no edits; budget notices, reminders, the guard, the cap and the
+	 * protocol prompt and no edits; budget notices, reminders, the cap and the
 	 * trailer still apply (to compare telling the model its budget with letting it edit).
 	 */
 	mode: ClmMode;
@@ -198,7 +197,7 @@ export function resolveSettings(options: Record<string, unknown> = {}, env: Env 
 	const remindRaw = pick(options, "remindAt", env, "CLM_REMIND_AT");
 	const cooldownRaw = pick(options, "reminderCooldown", env, "CLM_REMINDER_COOLDOWN");
 	const gateRaw = pick(options, "gate", env, "CLM_EDIT_GATE");
-	const guardRaw = pick(options, "guard", env, "CLM_OVERFLOW");
+	// Legacy `guard` and `CLM_OVERFLOW` inputs are ignored.
 	const capRaw = pick(options, "observationCap", env, "CLM_OBSERVATION_CAP");
 	const dirRaw = pick(options, "mirrorDir", env, "CLM_MIRROR_DIR");
 	const steeringRaw = pick(options, "steering", env, "CLM_STEERING");
@@ -234,14 +233,6 @@ export function resolveSettings(options: Record<string, unknown> = {}, env: Env 
 	if (cooldownRaw !== undefined) overrides.reminderCooldown = parseCooldown(cooldownRaw, "reminderCooldown");
 	const budget = withName("budget", () => resolveBudgetPolicy({ ...DEFAULT_BUDGET_POLICY, ...overrides }));
 
-	let guard: ClmSettings["guard"] = "withhold";
-	if (guardRaw !== undefined) {
-		const text = String(guardRaw).trim().toLowerCase();
-		if (text === "withhold" || text === "on" || text === "true") guard = "withhold";
-		else if (text === "off" || text === "false") guard = "off";
-		else throw new Error(`guard must be withhold or off, got ${JSON.stringify(guardRaw)}`);
-	}
-
 	const observationCap = withName("observationCap", () =>
 		resolveObservationCap(capRaw === undefined || capRaw === false ? {} : parseObservationCap(String(capRaw), "observationCap")),
 	);
@@ -268,7 +259,6 @@ export function resolveSettings(options: Record<string, unknown> = {}, env: Env 
 		enabled: enabledRaw === undefined ? true : parseFlag(enabledRaw, "enabled"),
 		budget,
 		gate: gateRaw === undefined ? "fit" : withName("gate (CLM_EDIT_GATE)", () => toEditGate(gateRaw)),
-		guard,
 		observationCap,
 		mirrorDir: dirRaw === undefined ? defaultMirrorDir(directory) : resolve(directory, String(dirRaw)),
 		steeringPath,

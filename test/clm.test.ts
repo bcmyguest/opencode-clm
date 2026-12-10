@@ -31,7 +31,7 @@ describe("helpers", () => {
 		failed.info.error = { name: "APIError", data: { message: "no" } };
 		const summary = assistant("msg_a5", "s", [], 700);
 		summary.info.summary = true;
-		expect(lastProviderReported([...raw, ok, failed, summary])).toEqual({ tokens: 500, index: 3, messageID: "msg_a3" });
+		expect(lastProviderReported([...raw, ok, failed, summary])).toEqual({ tokens: 500, outputTokens: 10, index: 3, messageID: "msg_a3" });
 	});
 });
 
@@ -218,7 +218,7 @@ describe("session lifecycle", () => {
 	});
 
 	test("budget notices fire as the conversation grows, at most once per tier", async () => {
-		const clm = await ClmSession.open(SESSION, settings({ budget: 2000, reserve: 100, guard: "off" }));
+		const clm = await ClmSession.open(SESSION, settings({ budget: 2000, reserve: 100 }));
 		const small = await clm.transform(conversation("x".repeat(100)));
 		expect(small.notices).toHaveLength(0);
 		const half = await clm.transform(conversation("x".repeat(4000)));
@@ -230,7 +230,7 @@ describe("session lifecycle", () => {
 
 	test("after an accepted edit, a re-crossed tier stays silent until the context grows past the cooldown", async () => {
 		const run = async (reminderCooldown: string) => {
-			const clm = await ClmSession.open(SESSION, settings({ budget: 2000, reserve: 100, guard: "off", reminderCooldown }));
+			const clm = await ClmSession.open(SESSION, settings({ budget: 2000, reserve: 100, reminderCooldown }));
 			const raw1 = conversation("x".repeat(4000));
 			const first = await clm.transform(structuredClone(raw1));
 			expect(first.notices.join("\n")).toContain("[CLM BUDGET] Context crossed 50%");
@@ -257,14 +257,7 @@ describe("session lifecycle", () => {
 		expect(plain.events.some((event) => event.event === "budget-notice-suppressed")).toBe(false);
 	});
 
-	test("with the guard off the budget notice does not describe the overflow guard", async () => {
-		const clm = await ClmSession.open(SESSION, settings({ budget: 2000, reserve: 100, guard: "off" }));
-		const result = await clm.transform(conversation("x".repeat(7400)));
-		expect(result.notices.join("\n")).toContain("[CLM BUDGET]");
-		expect(result.notices.join("\n")).not.toContain("overflow guard");
-	});
-
-	test("known system prompt and tool schema sizes count in the reading, guard and fit gate", async () => {
+	test("known system prompt and tool schema sizes count in the reading and the fit gate", async () => {
 		const raw = conversation("x".repeat(2000));
 		const bare = await ClmSession.open(SESSION, settings({ budget: 4000, reserve: 100, remindAt: "off" }));
 		const without = await bare.transform(structuredClone(raw));
@@ -281,27 +274,21 @@ describe("session lifecycle", () => {
 		clm.scope = { systemTokens: 1500, toolTokens: 2000 };
 		const full = await clm.transform(structuredClone(raw));
 		expect(full.reading?.estimateExcludes).toBeUndefined();
-		// 3,500 fixed tokens leave no room for the 500-token output under the 3,900 limit.
-		expect(String(toolOutput(full.messages[1], "call_1"))).toStartWith("[clm overflow guard] bash#call_1");
+		expect(clm.baseline!.limit).toBe(bareLimit - 3500);
+		expect(String(toolOutput(full.messages[1], "call_1"))).toStartWith("big output");
 	});
 
-	test("the model output limit shrinks the budget and the notice names the guard limit", async () => {
+	test("the model output limit shrinks the budget", async () => {
 		const clm = await ClmSession.open(SESSION, settings({ budget: "window", reserve: 100 }));
 		clm.limits = { context: 3000, output: 1000 };
-		const result = await clm.transform(conversation("x".repeat(7000)));
+		await clm.transform(conversation("x".repeat(7000)));
 		expect(clm.lastReading?.budget).toBe(2000);
-		expect(result.notices.join("\n")).toContain("Above 1,900 tokens the overflow guard");
 	});
 
-	test("the overflow guard withholds the oldest new tool output above the limit", async () => {
+	test("a tool output above the budget stays in the context in full", async () => {
 		const clm = await ClmSession.open(SESSION, settings({ budget: 1500, reserve: 100, remindAt: "off" }));
 		const result = await clm.transform(conversation("x".repeat(20000)));
-		expect(result.notices.join("\n")).toContain("Overflow guard");
-		const output = String(toolOutput(result.messages[1], "call_1"));
-		expect(output).toStartWith("[clm overflow guard] bash#call_1");
-		const file = /Full text: (\S+)/.exec(output)![1]!;
-		expect(readFileSync(file, "utf8")).toStartWith("big output");
-		expect(readFileSync(clm.mirrorPath, "utf8")).not.toContain("x".repeat(100));
+		expect(String(toolOutput(result.messages[1], "call_1"))).toStartWith("big output");
 	});
 
 	test("the observation cap shortens tool output in the request and the mirror only", async () => {
@@ -342,7 +329,7 @@ describe("session lifecycle", () => {
 		expect(existsSync(clm.mirrorPath)).toBe(false);
 	});
 
-	test("continuity annotations ride after the conversation, outside the mirror", async () => {
+	test("continuity precedes the editable mirror blocks and keeps its position across turns", async () => {
 		const clm = await ClmSession.open(SESSION, settings());
 		const raw = conversation();
 		await clm.transform(structuredClone(raw));
@@ -353,7 +340,12 @@ describe("session lifecycle", () => {
 			title: "keep the small output", reason: "needed later", futureAction: "quote it", retention: "continuity",
 		});
 		const result = await clm.transform(structuredClone(raw));
-		expect(text(result.messages.at(-1))).toContain("keep the small output");
+		const noteIndex = result.messages.findIndex((message) => text(message)?.includes("keep the small output"));
+		const firstEditableIndex = result.messages.findIndex((message) => message.info.id === raw[1]!.info.id);
+		expect(noteIndex).toBeLessThan(firstEditableIndex);
+		const appended = [...structuredClone(raw), user("msg_u4", "Next task")];
+		const next = await clm.transform(appended);
+		expect(next.messages.findIndex((message) => text(message)?.includes("keep the small output"))).toBe(noteIndex);
 		expect(readFileSync(clm.mirrorPath, "utf8")).not.toContain("keep the small output");
 	});
 });
@@ -526,15 +518,14 @@ describe("budget-too-small check", () => {
 	});
 
 	test("a long conversation is not measured: its estimate error would land in the overhead", async () => {
-		// Guard off, so the 10,000-token output is sent rather than withheld.
-		const clm = await ClmSession.open(SESSION, settings({ budget: 12_000, guard: "off" }));
+		const clm = await ClmSession.open(SESSION, settings({ budget: 12_000 }));
 		// About 10,000 estimated tokens of conversation against a provider count of 20,000.
 		await clm.transform(conversation("x".repeat(40_000)));
 		await clm.transform([...conversation("x".repeat(40_000)), assistant("msg_a3", "ok", [], 20_000)]);
 		expect(clm.state.budgetCheck).toBeUndefined();
 	});
 
-	test("a tool result withheld at the configured budget is delivered after the raise", async () => {
+	test("a tool result above the configured budget is sent in full, and the raise applies", async () => {
 		// Hook sizes as in OpenCode: the system prompt is sized, the built-in tool schemas only
 		// partly, so the provider reports more than the 12,000 estimated. Request 2 adds a
 		// ~4,000-token tool result: no room under 12,000 − 2,048, room under the raised limit.
@@ -545,9 +536,8 @@ describe("budget-too-small check", () => {
 		];
 		const control = await ClmSession.open(SESSION, settings({ budget: 12_000 }));
 		control.scope = scope;
-		const starved = await control.transform(big(0)); // a first request: nothing measured yet
-		expect(String(toolOutput(starved.messages[3], "call_big"))).toStartWith("[clm overflow guard]");
-		expect(events(control).map((event) => event.event)).toContain("overflow-guard");
+		const first = await control.transform(big(0)); // a first request: nothing measured yet
+		expect(String(toolOutput(first.messages[3], "call_big"))).toBe("y".repeat(16_000));
 
 		const clm = await ClmSession.open(SESSION, settings({ budget: 12_000 }));
 		clm.scope = scope;
@@ -555,9 +545,6 @@ describe("budget-too-small check", () => {
 		const fed = await clm.transform(big(18_000));
 		expect(clm.state.budgetCheck?.raised).toBe(true);
 		expect(String(toolOutput(fed.messages[3], "call_big"))).toBe("y".repeat(16_000));
-		// Request 1 ran at the configured budget; nothing is withheld once the raise applies.
-		const names = events(clm).map((event) => event.event);
-		expect(names.slice(names.indexOf("budget-too-small"))).not.toContain("overflow-guard");
 	});
 });
 
@@ -568,23 +555,21 @@ describe("a fallback budget while the model window is unknown", () => {
 	// About 40,000 tokens of tool output: over the 32,000 fallback, under a 100,000 window.
 	const long = () => conversation("x".repeat(160_000));
 
-	test("withholds nothing and sends no reminder; once the window is known, the guard acts on the real budget", async () => {
+	test("sends no reminder while the window is unknown; once known, the fit gate uses the real budget", async () => {
 		const clm = await ClmSession.open(SESSION, settings());
 		const first = await clm.transform(long());
 		expect(clm.lastReading).toMatchObject({ source: "fallback", budget: 32_000 });
 		expect(clm.lastReading!.estimated).toBeGreaterThan(32_000);
-		expect(clm.guardLimit()).toBeUndefined();
+		expect(clm.fitLimit()).toBeUndefined();
 		expect(String(toolOutput(first.messages[1], "call_1"))).toStartWith("big output");
 		expect(first.notices).toEqual([]);
-		expect(eventNames(clm)).not.toContain("overflow-guard");
 		expect(eventNames(clm)).not.toContain("budget-notice");
 
-		// Budget 50% of 60,000 = 30,000; guard limit 27,952.
+		// Budget 50% of 60,000 = 30,000; fit limit 27,952.
 		clm.limits = { context: 60_000, output: 0 };
-		expect(clm.guardLimit()).toBe(30_000 - 2048);
+		expect(clm.fitLimit()).toBe(30_000 - 2048);
 		const second = await clm.transform(long());
-		expect(String(toolOutput(second.messages[1], "call_1"))).toStartWith("[clm overflow guard]");
-		expect(eventNames(clm)).toContain("overflow-guard");
+		expect(String(toolOutput(second.messages[1], "call_1"))).toStartWith("big output");
 	});
 
 	test("a model known to report no window gets the 32,000 fallback in full", async () => {
@@ -592,13 +577,12 @@ describe("a fallback budget while the model window is unknown", () => {
 		clm.limitsKnown = true;
 		const first = await clm.transform(long());
 		expect(clm.lastReading).toMatchObject({ source: "fallback", budget: 32_000 });
-		expect(clm.guardLimit()).toBe(32_000 - 2048);
-		expect(String(toolOutput(first.messages[1], "call_1"))).toStartWith("[clm overflow guard]");
-		expect(eventNames(clm)).toContain("overflow-guard");
+		expect(clm.fitLimit()).toBe(32_000 - 2048);
+		expect(String(toolOutput(first.messages[1], "call_1"))).toStartWith("big output");
 	});
 
 	test("a window that stays unknown keeps the reminder tiers armed", async () => {
-		const clm = await ClmSession.open(SESSION, settings({ guard: "off" }));
+		const clm = await ClmSession.open(SESSION, settings());
 		await clm.transform(long());
 		await clm.transform(long());
 		expect(eventNames(clm)).not.toContain("budget-notice");
@@ -615,14 +599,14 @@ describe("a fallback budget while the model window is unknown", () => {
 			writeFileSync(clm.mirrorPath, replaceBody(readFileSync(clm.mirrorPath, "utf8"), id, "g".repeat(8000)));
 			return clm.receipt("bash", { command: `sed -i x ${clm.mirrorPath}` }, "/");
 		};
-		const clm = await ClmSession.open(SESSION, settings({ guard: "off" }));
+		const clm = await ClmSession.open(SESSION, settings());
 		expect(await grow(clm)).toContain("Mirror edit valid");
 		expect(clm.baseline!.limit).toBeUndefined();
 		const applied = await clm.transform(long());
 		expect(applied.notices.join("\n")).toContain("Applied revision 1");
 
 		// Control: the same edit against an explicit 32,000 is refused.
-		const explicit = await ClmSession.open(SESSION, settings({ budget: 32_000, guard: "off" }));
+		const explicit = await ClmSession.open(SESSION, settings({ budget: 32_000 }));
 		expect(await grow(explicit)).toContain("would be refused");
 	});
 
@@ -640,17 +624,16 @@ describe("a fallback budget while the model window is unknown", () => {
 		await clm.transform(conversation());
 		await clm.transform([...conversation(), assistant("msg_a3", "ok", [], 0)]);
 		expect(clm.resolvedBudget()).toMatchObject({ source: "fallback", raisedFrom: 32_000 });
-		expect(clm.guardLimit()).toBeUndefined();
+		expect(clm.fitLimit()).toBeUndefined();
 		expect(clm.baseline!.limit).toBeUndefined();
 	});
 
-	test("an explicit budget: 32000 still withholds with the window unknown", async () => {
+	test("an explicit budget: 32000 sets the fit limit with the window unknown", async () => {
 		const clm = await ClmSession.open(SESSION, settings({ budget: 32_000 }));
 		const first = await clm.transform(long());
 		expect(clm.lastReading).toMatchObject({ source: "config", budget: 32_000 });
-		expect(clm.guardLimit()).toBe(32_000 - 2048);
-		expect(String(toolOutput(first.messages[1], "call_1"))).toStartWith("[clm overflow guard]");
-		expect(eventNames(clm)).toContain("overflow-guard");
+		expect(clm.fitLimit()).toBe(32_000 - 2048);
+		expect(String(toolOutput(first.messages[1], "call_1"))).toStartWith("big output");
 	});
 });
 

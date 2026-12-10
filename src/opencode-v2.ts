@@ -239,7 +239,7 @@ function userToV2(message: OcMessage, original: V2Message, view: V2View): V2Mess
 }
 
 /**
- * An assistant message the core rewrote (an edited body, or tool results edited, withheld or
+ * An assistant message the core rewrote (an edited body, or tool results edited or
  * capped): untouched parts keep their original form, a changed result becomes a text result
  * in the original place (inline for a hosted tool, else its own `tool` message).
  */
@@ -330,4 +330,36 @@ export function toV2(view: V2View, result: readonly OcMessage[]): V2Message[] {
 	}
 	for (const item of view.opaque) emit(item);
 	return out;
+}
+
+/** Tokens OpenCode 2 estimates for a media attachment: images 1,500, PDFs 2,000, others 0. */
+function mediaTokens(mime: unknown): number {
+	const type = String(mime ?? "").toLowerCase();
+	return type.startsWith("image/") ? 1500 : type === "application/pdf" ? 2000 : 0;
+}
+
+/**
+ * OpenCode 2.2.6's own estimate of messages (chars/4 per part, rounded), as its compaction
+ * check sizes what came after the last measured reply: text, reasoning, tool calls and results.
+ */
+export function openCodeEstimate(messages: readonly V2Message[]): number {
+	const chars = (text: string) => Math.max(0, Math.round(text.length / 4));
+	let total = 0;
+	for (const message of messages) {
+		for (const part of message.content) {
+			if (part.type === "text" || part.type === "reasoning" || part.type === "compaction") total += chars(String(part.text ?? ""));
+			else if (part.type === "media") total += mediaTokens(part.media?.mediaType);
+			else if (part.type === "tool-call") total += chars(String(part.name ?? "") + (JSON.stringify(part.input) ?? ""));
+			else if (part.type === "tool-result") {
+				const result = part.result ?? {};
+				if (result.type === "content" && Array.isArray(result.value)) {
+					for (const item of result.value) total += item?.type === "text" ? chars(String(item.text ?? "")) : mediaTokens(item?.mime);
+				} else {
+					const value = result.value;
+					total += chars(typeof value === "string" ? value : JSON.stringify(value) ?? "");
+				}
+			}
+		}
+	}
+	return total;
 }

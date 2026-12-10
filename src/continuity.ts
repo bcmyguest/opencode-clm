@@ -425,8 +425,7 @@ const fileQueues = new Map<string, Promise<unknown>>();
  *   in `messages`) and session; an unmatched source keeps the origin's values and
  *   stays recallable from its stored text. Identical messages (a repeated prompt, the same
  *   tool output twice) map to the first copy: same text and hash, possibly another block id.
- *   Block ids index `messages` as the caller passes them (the effective messages before the
- *   overflow guard, which replaces results in place and so keeps positions).
+ *   Block ids index `messages` as the caller passes them (the effective messages).
  * Ids, titles, text, creation times and `source.revision` (the origin's revision) are kept.
  */
 export function forkAnnotations(

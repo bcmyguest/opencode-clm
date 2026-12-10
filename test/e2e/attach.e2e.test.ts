@@ -76,10 +76,10 @@ describe.skipIf(!ENABLED)("opencode-clm panel under opencode attach", () => {
 			expect(c.stateJson().lastOutcome).toMatchObject({ kind: "reset", message: "/clm reset" });
 
 			// A typed config change goes the same way.
-			await tui.type("/clm config guard off");
+			await tui.type("/clm config gate shrink");
 			await tui.write("\r", 800);
-			expect(await tui.waitFor(/CLM Overflow guard: off/)).toBe(true);
-			expect(JSON.parse(readFileSync(join(c.sessionDir(), "overrides.json"), "utf8")).overrides).toEqual({ budget: 20_000, guard: "off" });
+			expect(await tui.waitFor(/CLM Edit gate: shrink/)).toBe(true);
+			expect(JSON.parse(readFileSync(join(c.sessionDir(), "overrides.json"), "utf8")).overrides).toEqual({ budget: 20_000, gate: "shrink" });
 
 			expect(c.mock.requests.length).toBe(requests);
 			expect(existsSync(tuiMirror)).toBe(false);

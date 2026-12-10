@@ -14,6 +14,8 @@ export interface TimelinePoint {
 	at?: string;
 	/** Context size of this request: provider-reported when `measured`, else the CLM estimate. */
 	tokens: number;
+	/** Generated tokens reported for this reply. */
+	outputTokens?: number;
 	measured: boolean;
 	/** The CLM estimate logged for this request, kept beside a provider count (`measured`). */
 	estimated?: number;
@@ -270,6 +272,8 @@ export function describeTimelineBucket(timeline: ContextTimeline, bucket: Timeli
 		];
 	const span = timeSpan(timeline, bucket.first, bucket.last);
 	if (span) parts.splice(1, 0, span);
+	const outputTokens = timeline.points.slice(bucket.first, bucket.last + 1).reduce((sum, point) => sum + (point.outputTokens ?? 0), 0);
+	if (outputTokens > 0) parts.push(`${formatTokenCount(outputTokens)} generated tok`);
 	if (bucket.turns > 0) parts.push(`${bucket.turns} user turn${bucket.turns === 1 ? "" : "s"}`);
 	if (bucket.edits.length > 0) parts.push(`${bucket.edits.length} accepted edit${bucket.edits.length === 1 ? "" : "s"}`);
 	return parts.join(" · ");

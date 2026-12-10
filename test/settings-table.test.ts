@@ -23,8 +23,8 @@ const parse = (name: string, text: string) => settingDescriptor(name)!.parse(tex
 
 describe("settings table", () => {
 	test("names, aliases and case", () => {
-		expect(SETTINGS_TABLE.map((item) => item.name)).toEqual(["editing", "budget", "reserve", "reminders", "reminder-cooldown", "gate", "guard", "compaction", "cap", "steering", "mode", "one-tool", "trailer", "compact-prompt", "reasoning"]);
-		for (const [alias, key] of [["enabled", "editing"], ["REMIND", "reminders"], ["remind-at", "reminders"], ["overflow", "guard"], ["observation", "cap"], ["observation-cap", "cap"], ["edit-gate", "gate"], ["compactprompt", "compactPrompt"], ["Compact-Prompt", "compactPrompt"]]) {
+		expect(SETTINGS_TABLE.map((item) => item.name)).toEqual(["editing", "budget", "reserve", "reminders", "reminder-cooldown", "gate", "compaction", "cap", "steering", "mode", "one-tool", "trailer", "compact-prompt", "reasoning"]);
+		for (const [alias, key] of [["enabled", "editing"], ["REMIND", "reminders"], ["remind-at", "reminders"], ["observation", "cap"], ["observation-cap", "cap"], ["edit-gate", "gate"], ["compactprompt", "compactPrompt"], ["Compact-Prompt", "compactPrompt"]]) {
 			expect(settingDescriptor(alias!)?.key).toBe(key as never);
 		}
 		expect(settingDescriptor("no-such-setting")).toBeUndefined();
@@ -43,8 +43,6 @@ describe("settings table", () => {
 		expect(() => parse("reminders", "150")).toThrow("between 0 and 100");
 		expect(parse("gate", "SHRINK")).toEqual({ gate: "shrink" });
 		expect(() => parse("gate", "loose")).toThrow("unknown edit gate");
-		expect(parse("guard", "off")).toEqual({ guard: "off" });
-		expect(parse("guard", "withhold")).toEqual({ guard: "withhold" });
 		expect(parse("cap", "10k chars")).toEqual({ cap: 10_000 });
 		expect(parse("cap", "10k:0.5")).toEqual({ cap: 10_000, capHead: 0.5 });
 		expect(parse("cap", "off")).toEqual({ cap: null });
@@ -61,7 +59,7 @@ describe("settings table", () => {
 	});
 
 	test("format", () => {
-		const effective = values({ budget: null, reserve: 4096, reminders: [0.5, 0.9], gate: "none", guard: "off", cap: 10_000, capHead: 0.5, steering: "/x/b.md", reasoning: false }, false);
+		const effective = values({ budget: null, reserve: 4096, reminders: [0.5, 0.9], gate: "none", cap: 10_000, capHead: 0.5, steering: "/x/b.md", reasoning: false }, false);
 		const shown = Object.fromEntries(SETTINGS_TABLE.map((item) => [item.name, item.format(effective, { modelWindow: 200_000 })]));
 		expect(shown).toEqual({
 			editing: "off",
@@ -70,7 +68,6 @@ describe("settings table", () => {
 			reminders: "50/90%",
 			"reminder-cooldown": "10%",
 			gate: "none",
-			guard: "off",
 			compaction: "auto",
 			cap: "10k chars (50% head)",
 			steering: "b.md",
@@ -90,9 +87,8 @@ describe("settings table", () => {
 	});
 
 	test("applyOverrides resolves like options and rejects invalid sets", () => {
-		const next = applyOverrides(base, { budget: 20_000, reminders: [], guard: "off", cap: 5000 });
+		const next = applyOverrides(base, { budget: 20_000, reminders: [], cap: 5000 });
 		expect(next.budget).toMatchObject({ contextBudget: 20_000, remindAtFractions: [], remindAtReserve: false });
-		expect(next.guard).toBe("off");
 		expect(next.observationCap.maxCharacters).toBe(5000);
 		expect(applyOverrides(base, { budget: null }).budget.contextBudget).toBeUndefined();
 		expect(() => applyOverrides(base, { reserve: -1 })).toThrow("reserve");
@@ -101,7 +97,7 @@ describe("settings table", () => {
 	test("merge drops keys equal to the base", () => {
 		const baseValues = values();
 		expect(mergeOverrides(baseValues, {}, { budget: 20_000 })).toEqual({ budget: 20_000 });
-		expect(mergeOverrides(baseValues, { budget: 20_000, guard: "off" }, { budget: "50%" })).toEqual({ guard: "off" });
+		expect(mergeOverrides(baseValues, { budget: 20_000 }, { budget: "50%" })).toEqual({});
 		expect(mergeOverrides(baseValues, {}, { reminders: [0.25, 0.5, 0.75], gate: "fit", editing: true })).toEqual({});
 		expect(mergeOverrides(values({}, false), {}, { editing: true })).toEqual({ editing: true });
 		expect(mergeOverrides(baseValues, {}, { cap: null, steering: null })).toEqual({});
@@ -110,7 +106,7 @@ describe("settings table", () => {
 	test("sanitize keeps valid keys and names the rest", () => {
 		expect(sanitizeOverrides({ budget: 20_000, guard: "maybe", cap: 10, reminders: [0.5], extra: 1, steering: "" })).toEqual({
 			overrides: { budget: 20_000, reminders: [0.5] },
-			ignored: ["guard", "cap", "extra", "steering"],
+			ignored: ["cap", "extra", "steering"],
 		});
 		expect(sanitizeOverrides(undefined)).toEqual({ overrides: {}, ignored: [] });
 		expect(sanitizeOverrides({ budget: 12_345.6, reserve: 1.5 }).ignored).toEqual(["budget", "reserve"]);
@@ -120,9 +116,9 @@ describe("settings table", () => {
 
 	test("changed settings, summary, description and the settings text", () => {
 		const baseValues = values();
-		const effective = values({ budget: 20_000, guard: "off" });
-		expect(changedSettings(baseValues, effective)).toEqual(["budget", "guard"]);
-		expect(changedSummary(baseValues, effective)).toBe("budget 20k, guard off");
+		const effective = values({ budget: 20_000 });
+		expect(changedSettings(baseValues, effective)).toEqual(["budget"]);
+		expect(changedSummary(baseValues, effective)).toBe("budget 20k");
 		expect(changedSummary(baseValues, baseValues)).toBe("");
 		expect(changedSettings(baseValues, values({ steering: "/a/house-brief.md" }))).toEqual(["steering"]);
 		expect(describeSetting(settingDescriptor("budget")!, effective)).toStartWith("Budget: 20k — Token budget");

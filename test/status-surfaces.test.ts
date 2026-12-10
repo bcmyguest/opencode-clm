@@ -158,7 +158,7 @@ describe("toasts", () => {
 		const shown = () => logged(h).filter((line) => line.includes("saved settings partly ignored"));
 		expect(shown()).toHaveLength(1);
 		expect(shown()[0]).toContain("budget");
-		writeFileSync(overrides, JSON.stringify({ version: 1, overrides: { guard: "maybe" } }));
+		writeFileSync(overrides, JSON.stringify({ version: 1, overrides: { cap: 100 } }));
 		await request(h, v2Conversation());
 		expect(shown()).toHaveLength(2);
 	});
@@ -168,20 +168,20 @@ describe("TUI surfaces (pure parts)", () => {
 	const base = { editing: true, settings: resolveSettings({ budget: "32k" }, {}, "/tmp") };
 	const timeline = (tokens: number, measured: boolean) => ({ points: [{ tokens, measured }], markers: [], peakTokens: tokens, turnStarts: [] }) as never;
 
-	test("detail lines: calibration, guard, steering, annotations", () => {
+	test("detail lines: calibration, compaction, steering, annotations", () => {
 		expect(detailLines(base, { budgetInfo: { limit: 30_000, tooSmall: false }, calibration: { factor: 1.234, samples: 3 }, steering: { name: "brief.md", hash: "abcd1234", path: "/x/brief.md" }, annotations: { active: 2, archived: 1, total: 4 } })).toEqual([
 			"Estimate ×1.23, calibrated from 3 provider counts",
-			"Guard withholds the oldest tool results above 30k",
+			"Compact at OpenCode's threshold the model compacts first, OpenCode's compaction is the fallback",
 			"Steering brief.md (sha256 abcd1234…)",
 			"Annotations 2 continuity/pin · 1 archive · 4 total",
 		]);
-		const off = { editing: true, settings: resolveSettings({ guard: "off" }, {}, "/tmp") };
+		const off = { editing: true, settings: resolveSettings({ compaction: "on" }, {}, "/tmp") };
 		expect(detailLines(off, { calibration: { factor: 1, samples: 0 }, annotations: { active: 0, archived: 0, total: 0 } })).toEqual([
 			"Estimate not calibrated yet (characters ÷ 4 until the provider reports a size)",
-			"Guard off",
+			"Compact OpenCode's automatic compaction, unchanged",
 			"Annotations none",
 		]);
-		expect(detailLines(base, {})).toEqual(["Guard withholds the oldest tool results above budget − reserve"]);
+		expect(detailLines(base, {})).toEqual(["Compact at OpenCode's threshold the model compacts first, OpenCode's compaction is the fallback"]);
 	});
 
 	test("annotation counts come from annotations.jsonl as the server reconstructs them", async () => {

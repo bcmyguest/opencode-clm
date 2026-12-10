@@ -15,8 +15,7 @@
  *
  * The estimate alone governs reminder tiers and the reminder text; `observed` calibrates
  * the estimate and is shown for reference. The harness never
- * blocks a request; the overflow guard (overflow.ts) withholds old tool output when the
- * estimate exceeds budget - reserve.
+ * blocks a request.
  */
 export interface BudgetPolicyConfig {
 	/**
@@ -59,8 +58,8 @@ export const DEFAULT_BUDGET_POLICY: BudgetPolicyConfig = {
 /**
  * Room the conversation needs on top of OpenCode's fixed overhead (system prompt and tool
  * schemas) and the reserve: the pinned task, a few tool results and the model's own edits.
- * A budget with less room than this makes the overflow guard withhold nearly every tool
- * result; `budgetFit` then raises the session's effective budget.
+ * A budget with less room than this leaves the conversation almost none; `budgetFit` then
+ * raises the session's effective budget.
  */
 export const WORKING_MARGIN = 8000;
 
@@ -261,14 +260,14 @@ export function budgetTooSmallNoticeText(fit: BudgetFit, options: NoticeOptions 
 		return (
 			`${head} ${raise}which still leaves only ${left} tokens for the conversation. ` +
 			(options.noticesOnly
-				? "The overflow guard will hold back most tool results: read files in small parts."
-				: "The overflow guard will hold back most tool results: keep the context mirror short and read files in small parts.")
+				? "Read files in small parts."
+				: "Keep the context mirror short and read files in small parts.")
 		);
 	}
 	return (
 		`${head} CLM raised this session's budget to ${formatTokens(fit.effective)} tokens, ` +
 		`about ${left} tokens for the conversation. ` +
-		"Budget reminders and the overflow guard count against the raised budget from now on."
+		"Budget reminders count against the raised budget from now on."
 	);
 }
 
@@ -441,16 +440,14 @@ export interface NoticeOptions {
 
 /**
  * The model-facing reminder. States the estimate and the provider count separately, the
- * budget and the tokens left, the mirror path, and, from the third tier up, what the
- * overflow guard does above `overflowLimit` (default budget - reserve). Pass `null` when the
- * guard is off: the notice then leaves the guard out. `noticesOnly` keeps the measurement,
- * the budget, the tokens left and the guard sentence, and drops every invitation to edit.
+ * budget and the tokens left, and the mirror path; from the third tier up it invites a
+ * reorganization of the mirror. `noticesOnly` keeps the measurement, the budget and the
+ * tokens left, and drops every invitation to edit.
  */
 export function budgetNoticeText(
 	reading: BudgetReading,
 	tier: BudgetTier,
 	mirrorPath: string | undefined,
-	overflowLimit: number | null = reading.budget - reading.reserve,
 	options: NoticeOptions = {},
 ): string {
 	const governing = governingTokens(reading);
@@ -462,27 +459,23 @@ export function budgetNoticeText(
 		reading.observed === undefined
 			? `estimated ${formatTokens(reading.estimated)} tokens for the next request${excludes}; provider-reported size of the previous request unknown`
 			: `estimated ${formatTokens(reading.estimated)} tokens for the next request${excludes}; the provider reported ${formatTokens(reading.observed)} for the previous one, system prompt and tool schemas included${reading.observedStale ? ", before your last accepted edit" : ""}`;
-	const overflow = overflowLimit === null
-		? ""
-		: ` Above ${formatTokens(overflowLimit)} tokens the overflow guard holds back the oldest new tool results and saves them to files.`;
 	if (options.noticesOnly) {
-		const fraction = tier.tokens / reading.budget;
 		if (tier.label === "budget-reserve") {
 			return (
 				`[CLM BUDGET] Context is at ${formatTokens(governing)} of a ${formatTokens(reading.budget)}-token budget ` +
-				`(${measurement}). Only ${formatTokens(remaining)} tokens remain, which is inside the ${formatTokens(reading.reserve)}-token generation reserve.${overflow}`
+				`(${measurement}). Only ${formatTokens(remaining)} tokens remain, which is inside the ${formatTokens(reading.reserve)}-token generation reserve.`
 			);
 		}
-		const base =
+		return (
 			`[CLM BUDGET] Context crossed ${tier.label} of a ${formatTokens(reading.budget)}-token budget: ${measurement}. ` +
-			`${formatTokens(remaining)} tokens remain; the final reminder comes at ${formatTokens(reading.budget - reading.reserve)} tokens.`;
-		return fraction <= 0.5 ? base : `${base}${overflow}`;
+			`${formatTokens(remaining)} tokens remain; the final reminder comes at ${formatTokens(reading.budget - reading.reserve)} tokens.`
+		);
 	}
 	if (tier.label === "budget-reserve") {
 		return (
 			`[CLM BUDGET] Context is at ${formatTokens(governing)} of a ${formatTokens(reading.budget)}-token budget ` +
 			`(${measurement}). Only ${formatTokens(remaining)} tokens remain, which is inside the ${formatTokens(reading.reserve)}-token generation reserve. ` +
-			`Edit ${where} now to free space.${overflow}`
+			`Edit ${where} now to free space.`
 		);
 	}
 	const base =
@@ -491,7 +484,7 @@ export function budgetNoticeText(
 	const fraction = tier.tokens / reading.budget;
 	if (fraction <= 0.25) return base;
 	if (fraction <= 0.5) return `${base} Summaries should keep what you would otherwise have to look up again.`;
-	return `${base}${overflow}`;
+	return base;
 }
 
 /**

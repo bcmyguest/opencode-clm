@@ -93,7 +93,7 @@ describe("source resolution", () => {
 		expect([source.kind, source.directory, located]).toEqual(["local", own, 0]);
 		mkdirSync(join(own, "revisions"));
 		writeFileSync(join(own, "overrides.json"), JSON.stringify({ version: 1, overrides: { guard: "off" } }));
-		expect(await sourceOverrides(source)).toEqual({ overrides: { guard: "off" } });
+		expect(await sourceOverrides(source)).toEqual({ overrides: {} });
 	});
 
 	test("absent locally: the server's location, read over the channel", async () => {

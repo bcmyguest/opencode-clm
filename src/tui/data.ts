@@ -12,7 +12,7 @@ interface MessageLike {
 	type?: string;
 	time?: { created?: number; completed?: number };
 	error?: unknown;
-	tokens?: { input?: number; cache?: { read?: number; write?: number } };
+	tokens?: { input?: number; output?: number; cache?: { read?: number; write?: number } };
 	model?: { id?: string; providerID?: string };
 }
 
@@ -26,7 +26,7 @@ export function latestUsage(messages: ReadonlyArray<unknown>): LatestUsage | und
 		if (message?.type !== "assistant" || message.error || !message.tokens) continue;
 		const tokens = Number(message.tokens.input ?? 0) + Number(message.tokens.cache?.read ?? 0) + Number(message.tokens.cache?.write ?? 0);
 		if (!Number.isFinite(tokens) || tokens <= 0) continue;
-		return { tokens, ...(message.time?.completed !== undefined ? { completedAt: message.time.completed } : {}) };
+		return { tokens, ...(typeof message.tokens.output === "number" ? { outputTokens: message.tokens.output } : {}), ...(message.time?.completed !== undefined ? { completedAt: message.time.completed } : {}) };
 	}
 	return undefined;
 }
