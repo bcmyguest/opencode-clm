@@ -74,4 +74,9 @@ export class RequestGrowth {
 		this.sessions.set(sessionID, { last: size, growth });
 		return Math.max(AUTO_COMPACT_HEADROOM, Math.min(growth, Math.floor(threshold / 2)));
 	}
+
+	/** Forgets a session's growth once its context shrank (a compaction or an accepted edit). */
+	reset(sessionID: string): void {
+		this.sessions.delete(sessionID);
+	}
 }

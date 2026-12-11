@@ -330,6 +330,9 @@ export async function setup(ctx: V2Context): Promise<(() => void) | void> {
 			let autoPrompt: string | undefined;
 			const state = autoCompact.get(sessionID);
 			if (state && state.revision !== clm.state.revision) autoCompact.delete(sessionID);
+			// An accepted edit shrank the context: a growth seen before it no longer predicts the next step.
+			const sent = sentRevision.get(sessionID);
+			if (sent !== undefined && sent !== clm.state.revision) requestGrowth.reset(sessionID);
 			const window = nativeWindow(clm.limits);
 			const threshold = nativeCompactionThreshold(clm.limits);
 			if (clm.settings.compaction === "auto" && clm.enabled && !clm.noticesOnly && clm.mirrorUnavailable === undefined && window && threshold !== undefined) {
@@ -536,6 +539,7 @@ export async function setup(ctx: V2Context): Promise<(() => void) | void> {
 						const reason = compactionReasons.get(sessionID) ?? "auto";
 						compactionReasons.delete(sessionID);
 						autoCompact.delete(sessionID);
+						requestGrowth.reset(sessionID);
 						log("info", `OpenCode compacted session ${sessionID} (${reason === "auto" ? "automatic" : "/compact"})`);
 						const clm = await host.opened(sessionID);
 						if (!clm) break;

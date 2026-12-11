@@ -130,6 +130,13 @@ one-tool on`, `/clm config trailer on`, `/clm config cap 10000:0.5`.
   the largest growth seen between two requests (at least 4,096 tokens, capped at half the threshold) reaches OpenCode's threshold, tells the model the prompt is automatic and what follows if it is ignored, repeats the prompt while an edit is pending, and stops after four
   requests. The overflow guard is retired, as upstream 1.2.0 retired it; legacy `guard` and
   `CLM_OVERFLOW` inputs are silently ignored. OpenCode's threshold compaction remains the fallback.
+- **Growth margin reset:** this port forgets a session's largest growth after OpenCode compacts
+  or CLM accepts an edit, so one large tool result no longer keeps the prompt early for the
+  rest of the session. Upstream has no growth margin.
+- **Headerless mirror rewrites:** as in upstream 1.2.0, a mirror copied back without its
+  metadata line is accepted as a rewrite and reported with a stale-nonce diagnostic. The
+  cost: a pasted old backup that lost its first line replaces the context with stale text,
+  where earlier versions rejected it.
 - **Budget percentage difference:** this port accepts `CLM_BUDGET=80%`, resolves a percentage
   against the model window minus its output limit, and uses a 32,000-token fallback while the
   window is unknown. Upstream uses `floor(window × p / 100)` and has no fixed budget when the

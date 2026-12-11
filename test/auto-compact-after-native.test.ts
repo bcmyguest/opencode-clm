@@ -16,3 +16,21 @@ test("no compaction prompt after OpenCode compacts the context itself", async ()
 	const after = await request(h, small);
 	expect(JSON.stringify(after.messages.at(-1))).not.toContain("Compact your live context now");
 });
+
+const user = (text: string): V2Message[] => [{ id: "msg_u1", role: "user", content: [{ type: "text", text }] }];
+const PROMPT = "Compact your live context now";
+
+test("one large growth keeps the trigger early until a compaction resets it", async () => {
+	const control = await load();
+	await request(control, user("Inspect the repository and report."));
+	expect(JSON.stringify((await request(control, conversation("x".repeat(160_000)))).messages.at(-1))).not.toContain(PROMPT);
+	// About 45k tokens plus the 39k growth seen before reaches the 84k threshold.
+	expect(JSON.stringify((await request(control, conversation("x".repeat(180_000)))).messages.at(-1))).toContain(PROMPT);
+
+	const h = await load();
+	await request(h, user("Inspect the repository and report."));
+	await request(h, conversation("x".repeat(160_000)));
+	await h.emit({ type: "session.compaction.started", data: { sessionID: SESSION, reason: "auto" } });
+	await h.emit({ type: "session.compaction.ended", data: { sessionID: SESSION } });
+	expect(JSON.stringify((await request(h, conversation("x".repeat(180_000)))).messages.at(-1))).not.toContain(PROMPT);
+});
