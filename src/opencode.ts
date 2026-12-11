@@ -250,7 +250,8 @@ function textPart(message: OcMessage, text: string, kind: string): OcPart {
 function withOutput(part: OcPart, result: LiveContextMessage, output = textOf(result)): OcPart {
 	const state = part.state ?? {};
 	const start = Number(state.time?.start ?? 0);
-	const keepAttachments = result.edited !== true;
+	// `withheld` marks overflow-guard notes kept in checkpoints written before the guard was retired.
+	const keepAttachments = result.edited !== true && result.withheld !== true;
 	return {
 		...part,
 		state: {
@@ -266,7 +267,7 @@ function withOutput(part: OcPart, result: LiveContextMessage, output = textOf(re
 }
 
 function rewritten(result: LiveContextMessage): boolean {
-	return result.edited === true || result.capped === true;
+	return result.edited === true || result.withheld === true || result.capped === true;
 }
 
 /** The tool output text of a flat result: its first block (attachments follow it). */

@@ -332,16 +332,19 @@ export async function setup(ctx: V2Context): Promise<(() => void) | void> {
 			if (state && state.revision !== clm.state.revision) autoCompact.delete(sessionID);
 			const window = nativeWindow(clm.limits);
 			const threshold = nativeCompactionThreshold(clm.limits);
-			const size = requestSize(clm, event);
 			if (clm.settings.compaction === "auto" && clm.enabled && !clm.noticesOnly && clm.mirrorUnavailable === undefined && window && threshold !== undefined) {
+				const size = requestSize(clm, event);
 				// Every request counts toward the growth, the pinned task alone included.
 				const margin = requestGrowth.observe(sessionID, size, threshold);
 				const compactable = clm.idleEstimate(fromV2(event.messages, sessionID).messages) !== undefined;
 				const pending = compactable ? autoCompact.get(sessionID) : undefined;
-				if (pending && pending.revision === clm.state.revision && pending.requests < 4) {
+				const near = size + margin >= threshold;
+				// A native compaction can shrink the context without a new revision: stop prompting.
+				if (pending && !near) autoCompact.delete(sessionID);
+				if (pending && near && pending.revision === clm.state.revision && pending.requests < 4) {
 					autoPrompt = automaticCompactPrompt(clm, size, window, threshold);
 					if (autoPrompt) pending.requests++;
-				} else if (compactable && !pending && size + margin >= threshold) {
+				} else if (compactable && !pending && near) {
 					autoPrompt = automaticCompactPrompt(clm, size, window, threshold);
 					if (autoPrompt) autoCompact.set(sessionID, { revision: clm.state.revision, requests: 1 });
 				}
@@ -532,6 +535,7 @@ export async function setup(ctx: V2Context): Promise<(() => void) | void> {
 						if (!sessionID) break;
 						const reason = compactionReasons.get(sessionID) ?? "auto";
 						compactionReasons.delete(sessionID);
+						autoCompact.delete(sessionID);
 						log("info", `OpenCode compacted session ${sessionID} (${reason === "auto" ? "automatic" : "/compact"})`);
 						const clm = await host.opened(sessionID);
 						if (!clm) break;
