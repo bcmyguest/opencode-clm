@@ -1,5 +1,5 @@
 /**
- * The `/clm` panel under `opencode attach` (opencode 1.18.34): `opencode serve` owns the
+ * The `/clm` panel under `opencode attach` (OpenCode 2.2.6): `opencode serve` owns the
  * session; the TUI runs in a separate process whose own CLM_MIRROR_DIR names a directory
  * that does not exist, so it cannot see the server's session files and must read them
  * through the server. Settings changes and `/clm reset` travel over the turn-free channel
@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { Case, CASE_TIMEOUT_MS, cleanup, ENABLED, mirrorEdit, tempPath } from "./harness.ts";
-import { bash, steps, text } from "./mock-server.ts";
+import { shell, steps, text } from "./mock-server.ts";
 import { TuiDriver } from "./tui-driver.ts";
 
 afterAll(cleanup);
@@ -23,8 +23,8 @@ const REPLACEMENT_PY = `"[note: REPLACED_" + "BETA]"`;
 describe.skipIf(!ENABLED)("opencode-clm panel under opencode attach", () => {
 	test("panel shows the server's data; settings and /clm reset reach the server with no model request", async () => {
 		const c = new Case("tui-attach", steps(
-			bash("echo ALPHA_$((6*7))_OUTPUT", "Print the marker"),
-			(request: { mirrorPath?: string }) => bash(mirrorEdit(request.mirrorPath!, MARKER_PY, "replace", REPLACEMENT_PY), "Rewrite"),
+			shell("echo ALPHA_$((6*7))_OUTPUT", "Print the marker"),
+			(request: { mirrorPath?: string }) => shell(mirrorEdit(request.mirrorPath!, MARKER_PY, "replace", REPLACEMENT_PY), "Rewrite"),
 			text("E2E_DONE"),
 		), { plugin: { budget: "16k", reserve: 512 }, mirrorViaServerEnv: "inside" });
 		await c.run(["Run the e2e script."]);
@@ -33,20 +33,22 @@ describe.skipIf(!ENABLED)("opencode-clm panel under opencode attach", () => {
 		const tuiMirror = tempPath("tui-attach-elsewhere");
 
 		const served = await c.serve();
-		const tui = new TuiDriver(c, ["attach", served.url, "-s", c.sessionID()], 120, 34, { CLM_MIRROR_DIR: tuiMirror });
+		const tui = new TuiDriver(c, ["--server", served.url, "-s", c.sessionID()], 120, 34, { CLM_MIRROR_DIR: tuiMirror });
 		try {
 			expect(await tui.waitFor(/E2E_DONE/, 60_000)).toBe(true);
 			await Bun.sleep(1_000);
-			// The files come through the server's file API, not the channel.
+			// The files come through the server plugin channel.
 			await tui.type("/clm path");
 			await tui.write("\r", 800);
-			expect(await tui.waitFor(/file API\)/)).toBe(true);
+			expect(await tui.waitFor(/server plugin channel\)/)).toBe(true);
 			await tui.type("/clm");
+			// OpenCode 2: the first Enter accepts the slash autocomplete match, the second runs it.
+			await tui.write("\r", 800);
 			await tui.write("\r", 800);
 			expect(await tui.waitFor(/Live Context Viewer · r1/)).toBe(true);
 			expect(tui.screen()).toMatch(/r1 .*→/);
 
-			// revisions/r1.json came through the server's file API.
+			// revisions/r1.json came through the channel.
 			await tui.write("3");
 			expect(await tui.waitFor(/exact recorded provenance/)).toBe(true);
 
@@ -89,8 +91,8 @@ describe.skipIf(!ENABLED)("opencode-clm panel under opencode attach", () => {
 
 	test("a setting typed before the panel opens reaches the server, not the TUI's own empty directory", async () => {
 		const c = new Case("tui-attach-write", steps(
-			bash("echo ALPHA_$((6*7))_OUTPUT", "Print the marker"),
-			(request: { mirrorPath?: string }) => bash(mirrorEdit(request.mirrorPath!, MARKER_PY, "replace", REPLACEMENT_PY), "Rewrite"),
+			shell("echo ALPHA_$((6*7))_OUTPUT", "Print the marker"),
+			(request: { mirrorPath?: string }) => shell(mirrorEdit(request.mirrorPath!, MARKER_PY, "replace", REPLACEMENT_PY), "Rewrite"),
 			text("E2E_DONE"),
 		), { plugin: { budget: "16k", reserve: 512 }, mirrorViaServerEnv: "inside" });
 		await c.run(["Run the e2e script."]);
@@ -100,7 +102,7 @@ describe.skipIf(!ENABLED)("opencode-clm panel under opencode attach", () => {
 		mkdirSync(tuiMirror, { recursive: true });
 
 		const served = await c.serve();
-		const tui = new TuiDriver(c, ["attach", served.url, "-s", c.sessionID()], 120, 34, { CLM_MIRROR_DIR: tuiMirror });
+		const tui = new TuiDriver(c, ["--server", served.url, "-s", c.sessionID()], 120, 34, { CLM_MIRROR_DIR: tuiMirror });
 		try {
 			expect(await tui.waitFor(/E2E_DONE/, 60_000)).toBe(true);
 			await Bun.sleep(1_000);
@@ -111,6 +113,8 @@ describe.skipIf(!ENABLED)("opencode-clm panel under opencode attach", () => {
 			expect(existsSync(join(tuiMirror, `clm-${c.sessionID()}`))).toBe(false);
 			// The panel then shows the server's data.
 			await tui.type("/clm");
+			// OpenCode 2: the first Enter accepts the slash autocomplete match, the second runs it.
+			await tui.write("\r", 800);
 			await tui.write("\r", 800);
 			expect(await tui.waitFor(/Live Context Viewer · r1/)).toBe(true);
 			expect(c.mock.requests.length).toBe(requests);
@@ -122,8 +126,8 @@ describe.skipIf(!ENABLED)("opencode-clm panel under opencode attach", () => {
 
 	test("a session directory outside the server's directory is read through the server plugin", async () => {
 		const c = new Case("tui-attach-outside", steps(
-			bash("echo ALPHA_$((6*7))_OUTPUT", "Print the marker"),
-			(request: { mirrorPath?: string }) => bash(mirrorEdit(request.mirrorPath!, MARKER_PY, "replace", REPLACEMENT_PY), "Rewrite"),
+			shell("echo ALPHA_$((6*7))_OUTPUT", "Print the marker"),
+			(request: { mirrorPath?: string }) => shell(mirrorEdit(request.mirrorPath!, MARKER_PY, "replace", REPLACEMENT_PY), "Rewrite"),
 			text("E2E_DONE"),
 		), { plugin: { budget: "16k", reserve: 512 }, mirrorViaServerEnv: "outside" });
 		await c.run(["Run the e2e script."]);
@@ -132,7 +136,7 @@ describe.skipIf(!ENABLED)("opencode-clm panel under opencode attach", () => {
 		const tuiMirror = tempPath("tui-attach-outside-elsewhere");
 
 		const served = await c.serve();
-		const tui = new TuiDriver(c, ["attach", served.url, "-s", c.sessionID()], 120, 34, { CLM_MIRROR_DIR: tuiMirror });
+		const tui = new TuiDriver(c, ["--server", served.url, "-s", c.sessionID()], 120, 34, { CLM_MIRROR_DIR: tuiMirror });
 		try {
 			expect(await tui.waitFor(/E2E_DONE/, 60_000)).toBe(true);
 			await Bun.sleep(1_000);

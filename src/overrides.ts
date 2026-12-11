@@ -2,10 +2,9 @@
  * Per-session settings changes on disk: `<session dir>/overrides.json` =
  * `{ version: 1, overrides }`, holding only what differs from the base (the plugin options,
  * environment and defaults; for `editing`, state.json's `enabled`). A separate file because
- * state.json belongs to the server's save queue: the TUI writes this file and never state.json.
+ * state.json belongs to the session's save queue.
  *
- * Writers (the TUI panel, typed `/clm config` in the TUI, and the server's `/clm config`)
- * all go through `changeSetting`: parse → merge → drop base-equal keys → stage (resolve the
+ * `/clm config` writes it through `changeSetting`: parse → merge → drop base-equal keys → stage (resolve the
  * policies, load a steering document or compact prompt strictly) → write atomically. A
  * change that fails any step is reported and not written. The server reads the file before
  * each request (`ClmSession.refreshSettings`). Staging follows pi-clm src/index.ts

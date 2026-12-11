@@ -1,6 +1,7 @@
 /**
  * Integration tests for the checkpoint history (clm.ts `restoreAfterMismatch`,
- * `restoreFromFork`): a revert through OpenCode's HTTP API brings back the older revision,
+ * `restoreFromFork`): a revert through OpenCode 2's HTTP API (`revert/stage` + `revert/commit`)
+ * brings back the older revision,
  * and `opencode run --session <id> --fork` carries the accepted revision into the fork.
  * Gated like clm.e2e.test.ts (OPENCODE_CLM_E2E=1).
  */
@@ -9,7 +10,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { Case, CASE_TIMEOUT_MS, cleanup, conversation, ENABLED, mirrorEdit, toolTexts, userTexts } from "./harness.ts";
-import { bash, MODEL_ID, steps, text } from "./mock-server.ts";
+import { codeTool, shell, steps, text } from "./mock-server.ts";
 
 afterAll(cleanup);
 
@@ -24,7 +25,7 @@ const MARKER2_PY = `"GAMMA_" + str(7 * 8) + "_OUTPUT"`;
 const REPLACEMENT2_PY = `"[note: REPLACED_" + "DELTA]"`;
 
 const edit = (findPy: string, withPy: string) => (request: { mirrorPath?: string }) =>
-	bash(mirrorEdit(request.mirrorPath!, findPy, "replace", withPy), "Rewrite a block");
+	shell(mirrorEdit(request.mirrorPath!, findPy, "replace", withPy), "Rewrite a block");
 
 function events(directory: string): any[] {
 	const path = join(directory, "events.jsonl");
@@ -35,29 +36,28 @@ function events(directory: string): any[] {
 describe.skipIf(!ENABLED)("checkpoint history in opencode", () => {
 	test("a revert into revision 2's prefix restores revision 1 on the next request", async () => {
 		const c = new Case("revert", steps(
-			bash(MARKER_COMMAND, "Print the marker"),
+			shell(MARKER_COMMAND, "Print the marker"),
 			edit(MARKER_PY, REPLACEMENT_PY),
 			text("A_DONE"),
-			bash(MARKER2_COMMAND, "Print the second marker"),
+			shell(MARKER2_COMMAND, "Print the second marker"),
 			edit(MARKER2_PY, REPLACEMENT2_PY),
 			text("B_DONE"),
 			text("C_DONE"),
 		), { plugin: { budget: "16k", reserve: 512 } });
 		const server = await c.serve();
 		try {
-			const model = { providerID: "mock", modelID: MODEL_ID };
-			const session = await server.request("POST", "/session", {});
-			const prompt = (words: string) => server.request("POST", `/session/${session.id}/message`, { model, parts: [{ type: "text", text: words }] });
-			await prompt("Step A.");
-			const second = await prompt("Step B.");
+			const session = await server.session();
+			await server.prompt(session, "Step A.");
+			const second = await server.prompt(session, "Step B.");
 			const main = c.mock.main();
 			expect(main.length).toBe(6);
 			expect(userTexts(main[5]!).some((note) => note.includes("[CLM] Applied revision 2"))).toBe(true);
 			expect(c.stateJson().revision).toBe(2);
 
 			// Revert to the second user message: revision 2's source includes it, revision 1's does not.
-			await server.request("POST", `/session/${session.id}/revert`, { messageID: second.info.parentID });
-			await prompt("Step C.");
+			await server.request("POST", `/api/session/${session}/revert/stage`, { messageID: second });
+			await server.request("POST", `/api/session/${session}/revert/commit`, {});
+			await server.prompt(session, "Step C.");
 			const after = c.mock.main();
 			expect(after.length).toBe(7);
 			const last = after[6]!;
@@ -75,7 +75,7 @@ describe.skipIf(!ENABLED)("checkpoint history in opencode", () => {
 
 	test("opencode run --fork carries the accepted revision into the fork", async () => {
 		const c = new Case("fork", steps(
-			bash(MARKER_COMMAND, "Print the marker"),
+			shell(MARKER_COMMAND, "Print the marker"),
 			edit(MARKER_PY, REPLACEMENT_PY),
 			text("A_DONE"),
 			text("FORK_DONE"),
@@ -98,19 +98,14 @@ describe.skipIf(!ENABLED)("checkpoint history in opencode", () => {
 	test("opencode run --fork carries the origin's annotations into the fork", async () => {
 		const NOTE = "FORK_CARRIED_NOTE";
 		const c = new Case("fork-annotations", steps(
-			bash(MARKER_COMMAND, "Print the marker"),
-			(request) => ({
-				tools: [{
-					name: "clm_annotate",
-					args: {
-						action: "create",
-						source: /^\[\[CTX_TURN [^\n]* role=toolResult id=(\S+) /m.exec(request.mirrorText!)![1]!,
-						title: NOTE,
-						reason: "e2e fork",
-						futureAction: "keep it",
-						retention: "pin",
-					},
-				}],
+			shell(MARKER_COMMAND, "Print the marker"),
+			(request) => codeTool("clm_annotate", {
+				action: "create",
+				source: /^\[\[CTX_TURN [^\n]* role=toolResult id=(\S+) /m.exec(request.mirrorText!)![1]!,
+				title: NOTE,
+				reason: "e2e fork",
+				futureAction: "keep it",
+				retention: "pin",
 			}),
 			text("A_DONE"),
 			text("FORK_DONE"),

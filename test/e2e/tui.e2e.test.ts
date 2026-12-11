@@ -1,5 +1,5 @@
 /**
- * The `/clm` panel in the real opencode TUI (1.18.34) against the scripted mock. Gated like
+ * The `/clm` panel in the real opencode TUI (OpenCode 2.2.6) against the scripted mock. Gated like
  * clm.e2e.test.ts (OPENCODE_CLM_E2E=1). One `opencode run` produces a session with an
  * accepted mirror edit; then the TUI opens that session in a pty, `/clm` opens the panel,
  * keys switch pages, and `q` returns to the session.
@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { Case, CASE_TIMEOUT_MS, cleanup, ENABLED, mirrorEdit } from "./harness.ts";
-import { bash, steps, text } from "./mock-server.ts";
+import { shell, steps, text } from "./mock-server.ts";
 import { TuiDriver } from "./tui-driver.ts";
 
 afterAll(cleanup);
@@ -20,20 +20,21 @@ const REPLACEMENT_PY = `"[note: REPLACED_" + "BETA]"`;
 describe.skipIf(!ENABLED)("opencode-clm panel in the TUI", () => {
 	test("/clm opens the panel; 1–4, Enter and q work; no model request", async () => {
 		const c = new Case("tui-panel", steps(
-			bash("echo ALPHA_$((6*7))_OUTPUT", "Print the marker"),
-			(request: { mirrorPath?: string }) => bash(mirrorEdit(request.mirrorPath!, MARKER_PY, "replace", REPLACEMENT_PY), "Rewrite"),
+			shell("echo ALPHA_$((6*7))_OUTPUT", "Print the marker"),
+			(request: { mirrorPath?: string }) => shell(mirrorEdit(request.mirrorPath!, MARKER_PY, "replace", REPLACEMENT_PY), "Rewrite"),
 			text("E2E_DONE"),
-			text("STATUS_SHOWN"),
 		), { plugin: { budget: "16k", reserve: 512 } });
 		await c.run(["Run the e2e script."]);
 		expect(c.stateJson().revision).toBe(1);
 		const requests = c.mock.requests.length;
 
-		const tui = new TuiDriver(c, ["-s", c.sessionID()]);
+		const tui = new TuiDriver(c, ["--standalone", "-s", c.sessionID()]);
 		try {
 			expect(await tui.waitFor(/E2E_DONE/, 60_000)).toBe(true);
 			await Bun.sleep(1_000);
 			await tui.type("/clm");
+			// OpenCode 2: the first Enter accepts the slash autocomplete match, the second runs it.
+			await tui.write("\r", 800);
 			await tui.write("\r", 800);
 			expect(await tui.waitFor(/Live Context Viewer · r1/)).toBe(true);
 			let screen = tui.screen();
@@ -92,9 +93,15 @@ describe.skipIf(!ENABLED)("opencode-clm panel in the TUI", () => {
 			tui.kill();
 		}
 
-		// The server reads the same file: `/clm status` lists the changes.
-		await c.run(["--session", c.sessionID(), "--command", "clm", "status"]);
-		const status = JSON.stringify(c.mock.main().at(-1)!.body);
-		expect(status).toContain("Changed: budget 20k, guard off");
+		// The server reads the same file: its turn-free `/clm status` lists the changes.
+		const server = await c.serve();
+		try {
+			await server.command(c.sessionID(), "clm", "status");
+			const status = (await server.inbox(c.sessionID())).map((item) => item.payload.text ?? "").find((value) => value.startsWith("CLM status"))!;
+			expect(status).toContain("Changed: budget 20k, guard off");
+		} finally {
+			server.stop();
+		}
+		expect(c.mock.requests.length).toBe(requests);
 	}, CASE_TIMEOUT_MS);
 });

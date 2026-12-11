@@ -18,7 +18,7 @@ function fakeAsk(answers: Array<ChannelReply | Error>) {
 	return { ask, calls };
 }
 
-const located = (value = HERE): ChannelReply => ({ v: 1, id: "x", ok: true, text: "", ...value });
+const located = (value = HERE): ChannelReply => ({ ok: true, text: "", ...value });
 
 describe("locate cache", () => {
 	test("an answer is reused until its TTL, with the short locate timeout", async () => {
@@ -82,17 +82,17 @@ describe("/clm reset from the TUI", () => {
 	};
 
 	test("over the channel: no command", async () => {
-		const h = deps(async () => ({ v: 1, id: "x", ok: true, text: "CLM revision dropped" }));
+		const h = deps(async () => ({ ok: true, text: "CLM revision dropped" }));
 		expect(await resetSession(h.deps)).toBe("channel");
 		expect([h.commands, h.toasts]).toEqual([[], []]);
 	});
 
-	test("no answer: falls back to the server command and says it costs a turn", async () => {
+	test("no answer: falls back to the server command and says so", async () => {
 		const h = deps(async () => { throw new ChannelTimeout(5000); });
 		expect(await resetSession(h.deps)).toBe("command");
 		await Bun.sleep(5);
-		expect(h.commands).toEqual([{ sessionID: SESSION, command: "clm", arguments: "reset" }]);
-		expect(h.toasts[0]).toContain("costs one model turn");
+		expect(h.commands).toEqual([{ sessionID: SESSION, name: "clm", text: "reset" }]);
+		expect(h.toasts[0]).toContain("server command instead");
 		expect(h.toasts[0]).toContain("CLM disabled");
 		expect(h.toasts[0]).toContain("does not load opencode-clm");
 	});
@@ -105,7 +105,9 @@ describe("/clm reset from the TUI", () => {
 
 	test("a failing fallback command is reported", async () => {
 		const h = deps(async () => { throw new ChannelTimeout(5000); });
-		h.deps.command = async () => ({ error: { name: "NotFound" } });
+		h.deps.command = async () => {
+			throw new Error("NotFound");
+		};
 		await resetSession(h.deps);
 		await Bun.sleep(5);
 		expect(h.toasts[1]).toContain("/clm reset failed");
@@ -114,11 +116,10 @@ describe("/clm reset from the TUI", () => {
 
 describe("channel client timeouts", () => {
 	test("a request can use a shorter timeout than the client's default", async () => {
-		const client = createChannelClient({ publish: async () => undefined, subscribe: () => () => undefined, timeoutMs: 10_000 });
+		const client = createChannelClient({ call: () => new Promise(() => undefined), timeoutMs: 10_000 });
 		const started = performance.now();
 		await expect(client.request(SESSION, { op: "locate" }, 20)).rejects.toBeInstanceOf(ChannelTimeout);
 		expect(performance.now() - started).toBeLessThan(2_000);
-		client.dispose();
 	});
 
 	test("the timeout names every cause", () => {

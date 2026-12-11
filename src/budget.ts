@@ -170,7 +170,7 @@ export function resolveBudget(
 	return undefined;
 }
 
-/** Budget arithmetic for status text, the TUI panel and the budget-too-small check. */
+/** Budget arithmetic for status text, the `/clm` pages and the budget-too-small check. */
 export interface BudgetFit {
 	/** Budget before any raise (configured, or the model window). */
 	configured: number;

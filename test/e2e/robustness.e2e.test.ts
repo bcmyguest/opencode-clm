@@ -1,5 +1,5 @@
 /**
- * Robustness against real opencode 1.18.34 and the scripted mock (parity block 5). Gated
+ * Robustness against real opencode 2.2.6 and the scripted mock (parity block 5). Gated
  * like clm.e2e.test.ts (OPENCODE_CLM_E2E=1).
  */
 import { afterAll, describe, expect, test } from "bun:test";
@@ -7,7 +7,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { Case, CASE_TIMEOUT_MS, cleanup, ENABLED, mirrorEdit, toolTexts } from "./harness.ts";
-import { bash, steps, text } from "./mock-server.ts";
+import { shell, steps, text } from "./mock-server.ts";
 
 afterAll(cleanup);
 
@@ -24,8 +24,8 @@ describe.skipIf(!ENABLED)("opencode-clm robustness", () => {
 
 	test("an explicit mirrorDir that cannot be created: the session uses the project default, and the model can edit there", async () => {
 		const c = new Case("robust-mirror-dir", steps(
-			bash("echo FALLBACK_$((3+4))", "fallback"),
-			(request: { mirrorPath?: string }) => bash(mirrorEdit(request.mirrorPath!, `"FALLBACK_" + str(3 + 4)`, "replace", `"[note: SHORTENED_" + "OUTPUT]"`), "Rewrite"),
+			shell("echo FALLBACK_$((3+4))", "fallback"),
+			(request: { mirrorPath?: string }) => shell(mirrorEdit(request.mirrorPath!, `"FALLBACK_" + str(3 + 4)`, "replace", `"[note: SHORTENED_" + "OUTPUT]"`), "Rewrite"),
 			text("E2E_DONE"),
 		), { plugin: { mirrorDir: "blocked/mirrors" } });
 		writeFileSync(join(c.project, "blocked"), "a file, not a directory");

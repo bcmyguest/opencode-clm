@@ -6,14 +6,14 @@ context is large. The edit gate is `fit`, and the overflow guard and the reminde
 50 and 75% and at budget − reserve) are on.
 
 Plugin options in `opencode.json` set the defaults for every session; an environment
-variable applies where the option is absent. The **settings** page of the panel
-(`/clm config`) and `/clm config <setting> <value>` change them for the current session.
+variable applies where the option is absent. `/clm config` prints them and
+`/clm config <setting> <value>` changes one for the current session.
 Those changes are saved in `overrides.json` in the session directory
 (`<mirrorDir>/clm-<session id>/`), so they survive a restart; they apply from the next
 request, and `/clm config reset` drops them.
 
 ```json
-{ "plugin": [["opencode-clm", { "budget": "64k", "gate": "shrink" }]] }
+{ "plugins": [{ "package": "opencode-clm", "options": { "budget": "64k", "gate": "shrink" } }] }
 ```
 
 ## Settings
@@ -32,7 +32,7 @@ Values keep their case (paths), names do not. Relative paths resolve against the
 | `reminder-cooldown` | after an accepted edit, percentage reminders wait until the context grows by this share of the budget (see Notes); alias `cooldown` | `10%`, `0.1`, `25%`, `off` | `10%` |
 | `gate`           | edits that grow the context: `fit` accepts them within budget − reserve, `shrink` never, `none` without a check | `fit`, `shrink`, `none`                                  | `fit`       |
 | `guard`          | overflow guard: above budget − reserve, withhold the oldest tool results                                 | `on`, `off`                                                   | `on`        |
-| `compaction`     | OpenCode's automatic compaction: `off` turns it off; `auto` pauses it while the guard enforces a budget; `on` keeps your `compaction.auto` (see Notes) | `auto`, `off`, `on`                                       | `auto`      |
+| `compaction`     | OpenCode's automatic compaction: `auto` keeps requests below its threshold; `on` leaves the threshold in play; `off` has no effect (see Notes) | `auto`, `off`, `on`                                       | `auto`      |
 | `cap`            | max characters kept per tool result (head + tail), at least 200                                          | `10k`, `10000`, `10k:0.5` (head fraction), `off`              | off         |
 | `steering`       | markdown file with your context-management strategy, appended to the system prompt                      | `house` (the bundled `steering/house-brief.md`), a path, `none` | none      |
 | `mode`           | `edit`: the model edits its context through the mirror; `notices-only`: budget notices and the guard without a mirror or edits (see Notes) | `edit`, `notices-only` (alias `notices`) | `edit` |
@@ -83,8 +83,8 @@ plugin from loading, with a message naming the setting. Flags accept `true`/`fal
   window keeps the 32,000 fallback, which then applies in full. An explicit token budget
   applies from the first request. The model window minus its output limit caps a token
   budget. When budget − reserve leaves less than 8,000 tokens after the measured overhead,
-  the session raises its effective budget to make room, warns with a toast and tells the
-  model once.
+  the session raises its effective budget to make room, logs a warning to
+  `<mirrorDir>/plugin.log` and tells the model once.
 - **Reminder cooldown.** An edit that drops the context below a reminder tier re-arms it.
   So the model is not reminded again a few steps after each edit, an accepted edit starts
   a cooldown: until the context grows by the cooldown share of the budget beyond its size
@@ -104,7 +104,7 @@ plugin from loading, with a message naming the setting. Flags accept `true`/`fal
   and recalling existing annotations work. `/clm-compact` refuses. A revision accepted
   earlier in `edit` stays in `state.json` but is not applied; switching back to `edit`
   applies it again while it still matches the history (otherwise the usual restore or
-  reset follows). `/clm status`, the footer and the panel show `notices-only`.
+  reset follows). `/clm status` and the `/clm` pages show `notices-only`.
   `editing off` still bypasses CLM entirely, in either mode. The `clm-context` skill is
   registered at load, not per session, so a notices-only session still lists it (its
   description invites mirror edits on a `[CLM BUDGET]` note); set the `skill` option to
@@ -116,18 +116,14 @@ plugin from loading, with a message naming the setting. Flags accept `true`/`fal
 - **Steering.** The harness text stays protocol-only; a steering document is the one place
   for strategy. `/clm status` shows the document's name and SHA-256 prefix, so an
   experiment can record which brief was used.
-- **Compaction.** OpenCode has one instance-wide flag, `compaction.auto`, for threshold
-  compaction and for recovery from a provider overflow error. Before each request the
-  plugin sets it from that session's setting, so sessions served by one OpenCode process at
-  the same time overwrite each other's value. `off` also turns off overflow recovery: the
-  error is shown and the model is told to shrink its context. `auto`, as in pi, pauses
-  threshold compaction while the guard enforces a budget: the flag is off for each request
-  whose estimate plus the model's output cap reaches OpenCode's threshold (context − output
-  cap, or `limit.input` − `compaction.reserved`, which defaults to the smaller of 20,000
-  and the output cap), and your value otherwise. A paused request also gets no overflow
-  recovery. A subagent's requests set the flag too; the parent's value returns after each
-  of its tool calls. When a step's count crossed the threshold under the paused flag, a
-  toast says so, once per crossing; under `off` the model also gets a notice. `on` changes nothing. Manual `/compact` always works.
+- **Compaction.** OpenCode 2's compaction settings are internal to it, so a plugin cannot
+  switch compaction on or off. OpenCode compacts once the provider's count of a request
+  reaches the window minus max(15% of the window, 16,000 tokens). Under `auto` (pi-clm's
+  and the paper's default) the session takes that reserve as its output share, so a
+  `window` budget and the overflow guard keep the context below the threshold and only a
+  provider overflow lets OpenCode compact. `on` leaves OpenCode's threshold in play. `off`
+  has no effect and is logged; set `"compaction": { "auto": false }` in opencode.json
+  instead. Manual `/compact` always works.
 - **Compact prompt.** A template may use `{{mirror}}`, `{{current}}`, `{{budget}}` and
   `{{instructions}}`; unknown placeholders stay as written, and text typed after
   `/clm-compact` is always included. The plugin rereads the template on every use.
@@ -137,8 +133,8 @@ plugin from loading, with a message naming the setting. Flags accept `true`/`fal
   `settings warning:` line in `/clm status`.
 - **Mirror directory.** The default lies inside the project; the plugin writes a
   `.gitignore` of `*` into it when it creates it. When a configured `mirrorDir`
-  cannot be created, the session uses the project default `.opencode/clm` instead and a
-  toast names both.
+  cannot be created, the session uses the project default `.opencode/clm` instead and
+  `plugin.log` names both.
 - **No usable mirror directory.** When the default fails too, the session runs without a
   mirror, as pi-clm does: no protocol prompt and no edits; requests carry the raw history
   plus the continuity annotations and their size notice. `/clm-compact` refuses, the tool
@@ -149,7 +145,5 @@ plugin from loading, with a message naming the setting. Flags accept `true`/`fal
   are copied there first. The annotations are also kept in OpenCode's session metadata
   (at most 64 KiB of UTF-8 JSON, open ones first) after each change, and restored when the
   session runs without a mirror again; a session that has its mirror back drops that copy,
-  and a fork keeps only the annotations made up to the fork point. One error toast names the directories that failed. Only when
+  and a fork keeps only the annotations made up to the fork point. One error in `plugin.log` names the directories that failed. Only when
   the temp directory fails too do requests carry the bare raw history.
-- **TUI panel.** The panel reads `mirrorDir` from the server plugin's entry in
-  `opencode.json`, falling back to its own `tui.json` entry.

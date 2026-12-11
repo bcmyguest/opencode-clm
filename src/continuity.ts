@@ -15,7 +15,7 @@ import { constants } from "node:fs";
 import { mkdir, open, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
-import type { ToolContext, ToolDefinition, tool } from "@opencode-ai/plugin";
+import { z } from "zod";
 
 import { blockId, digestMessages, renderMessage } from "./context-document.ts";
 import type { LiveContextMessage } from "./types.ts";
@@ -660,7 +660,17 @@ export class AnnotationStore {
 
 // ---- OpenCode tools ------------------------------------------------------------------
 
-export type ToolSchema = typeof tool.schema;
+/** The session a tool call runs in. */
+export interface ToolContext {
+	sessionID: string;
+}
+
+/** A continuity tool as src/v2.ts registers it: `args` are the zod fields of its input. */
+export interface ContinuityTool {
+	description: string;
+	args: Record<string, z.ZodType>;
+	execute(args: Record<string, unknown>, context: ToolContext): Promise<{ title: string; output: string; metadata: Record<string, unknown> }>;
+}
 
 export const ANNOTATE_DESCRIPTION = [
 	"Create, resolve, or list continuity annotations for this session.",
@@ -678,7 +688,7 @@ export const RECALL_DESCRIPTION =
 	`Output is bounded to maxTokens estimated tokens (${MIN_RECALL_TOKENS}-${MAX_RECALL_TOKENS}, default ${DEFAULT_RECALL_TOKENS}); ` +
 	"request the smallest bound that serves the task.";
 
-export function annotateArgs(z: ToolSchema) {
+export function annotateArgs() {
 	return {
 		action: z.enum(["create", "resolve", "list"]),
 		source: z.string().optional().describe("create: block id from the context mirror, e.g. 3-ab12cd34ef56"),
@@ -691,7 +701,7 @@ export function annotateArgs(z: ToolSchema) {
 	};
 }
 
-export function recallArgs(z: ToolSchema) {
+export function recallArgs() {
 	return {
 		id: z.string().describe("Annotation id, e.g. lc-0123456789ab"),
 		maxTokens: z
@@ -727,8 +737,6 @@ export interface ContinuityBlockSource {
 }
 
 export interface ContinuityToolOptions {
-	/** `tool.schema` from @opencode-ai/plugin (zod). Passed in so this module has no runtime import of the plugin package. */
-	schema: ToolSchema;
 	store(sessionID: string): AnnotationStore | Promise<AnnotationStore>;
 	/** Look up a block id in the session's current mirror. */
 	block(
@@ -829,19 +837,19 @@ async function executeRecall(options: ContinuityToolOptions, args: RecallArgs, c
 }
 
 /**
- * OpenCode tool definitions, keyed by tool name, for the plugin's `tool` hook. `store` may
+ * The continuity tools, keyed by tool name. `store` may
  * return a new AnnotationStore per call: writes are serialised per file path, not per instance.
  */
-export function continuityTools(options: ContinuityToolOptions): Record<string, ToolDefinition> {
+export function continuityTools(options: ContinuityToolOptions): Record<string, ContinuityTool> {
 	return {
 		[ANNOTATE_TOOL]: {
 			description: ANNOTATE_DESCRIPTION,
-			args: annotateArgs(options.schema),
+			args: annotateArgs(),
 			execute: (args, context) => executeAnnotate(options, args as unknown as AnnotateArgs, context),
 		},
 		[RECALL_TOOL]: {
 			description: RECALL_DESCRIPTION,
-			args: recallArgs(options.schema),
+			args: recallArgs(),
 			execute: (args, context) => executeRecall(options, args as unknown as RecallArgs, context),
 		},
 	};

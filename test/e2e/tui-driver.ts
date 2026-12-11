@@ -1,25 +1,20 @@
 /**
  * Drives the real opencode TUI in a pty (Bun.spawn `terminal`, Bun ≥ 1.3.14) for the panel
- * e2e case. Output goes into a headless xterm; `screen()` is the visible text. The project
- * gets a tui.json that loads this checkout's tui.ts. Uses the case's temp HOME/XDG
- * directories (harness.ts), never the user's.
+ * e2e cases. Output goes into a headless xterm; `screen()` is the visible text. OpenCode 2
+ * loads the TUI side from the same `plugins` entry as the server (`exports["./tui"]`), so
+ * the case's opencode.json is all it needs. Uses the case's temp HOME/XDG directories
+ * (harness.ts), never the user's.
  */
-import { writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-
 import { Terminal } from "@xterm/headless";
 
 import { OPENCODE, type Case } from "./harness.ts";
-
-export const TUI_PLUGIN = `file://${resolve(import.meta.dir, "../../tui.ts")}`;
 
 export class TuiDriver {
 	private readonly term: Terminal;
 	private readonly proc: ReturnType<typeof Bun.spawn>;
 
-	/** `env` is merged over the case's environment (e.g. a TUI-only CLM_MIRROR_DIR). */
+	/** `args` follow `opencode` (`--standalone -s <id>` or `--server <url> -s <id>`); `env` is merged over the case's environment (e.g. a TUI-only CLM_MIRROR_DIR). */
 	constructor(c: Case, args: string[], readonly cols = 120, readonly rows = 34, env: Record<string, string> = {}) {
-		writeFileSync(join(c.project, "tui.json"), JSON.stringify({ plugin: [[TUI_PLUGIN, {}]] }, null, 2));
 		this.term = new Terminal({ cols, rows, allowProposedApi: true });
 		const term = this.term;
 		this.proc = Bun.spawn([OPENCODE, ...args], {
@@ -42,6 +37,8 @@ export class TuiDriver {
 			if (pattern.test(this.screen())) return true;
 			await Bun.sleep(150);
 		}
+		// The screen at the timeout, for the failing assertion's log.
+		console.error(`waitFor ${pattern} timed out; screen:\n${this.screen()}`);
 		return false;
 	}
 

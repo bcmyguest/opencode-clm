@@ -1,5 +1,5 @@
 /**
- * Parity block 7 (C13) in the real opencode TUI (1.18.34): Tab completes a typed `/clm …`
+ * Parity block 7 (C13) in the real opencode TUI (OpenCode 2.2.6): Tab completes a typed `/clm …`
  * line inline, and the completed line runs. Gated like the other e2e cases (OPENCODE_CLM_E2E=1).
  */
 import { afterAll, describe, expect, test } from "bun:test";
@@ -18,7 +18,7 @@ describe.skipIf(!ENABLED)("opencode-clm /clm completion in the TUI", () => {
 		await c.run(["Say done."]);
 		const requests = c.mock.requests.length;
 
-		const tui = new TuiDriver(c, ["-s", c.sessionID()]);
+		const tui = new TuiDriver(c, ["--standalone", "-s", c.sessionID()]);
 		try {
 			expect(await tui.waitFor(/E2E_DONE/, 60_000)).toBe(true);
 			await Bun.sleep(1_000);

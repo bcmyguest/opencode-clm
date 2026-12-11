@@ -1,207 +1,159 @@
-// The turn-free TUI ↔ server channel: message encoding (src/channel.ts) and the server
-// plugin's handler for it (index.ts `event` hook), driven as opencode 1.18.34 delivers bus events.
+// The turn-free TUI ↔ server channel: request and reply checks and the client (src/channel.ts),
+// and the server plugin's RPC handler (src/channel-server.ts) as src/v2.ts registers it.
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import type { Hooks, PluginInput } from "@opencode-ai/plugin";
-
-import { server } from "../index.ts";
-import {
-	ChannelTimeout,
-	COMMAND_EVENT,
-	commandOf,
-	createChannelClient,
-	decodeReply,
-	decodeRequest,
-	encodeReply,
-	encodeRequest,
-	REQUEST_PREFIX,
-	type ChannelOperation,
-	type ChannelReply,
-	type ChannelRequest,
-} from "../src/channel.ts";
+import { channelHandler } from "../src/channel-server.ts";
+import { CHANNEL, ChannelTimeout, createChannelClient, parseReply, parseRequest, type ChannelOperation, type ChannelReply, type ChannelRequest } from "../src/channel.ts";
+import { STATUS_COMMAND } from "../src/commands.ts";
+import { ocToV2 } from "./v2-session.ts";
 import { assistant, conversation, SESSION, tempDir } from "./fixtures.ts";
+import { load as loadV2, type Harness } from "./v2-harness.ts";
 
 describe("channel messages", () => {
-	test("requests and replies round-trip and carry no whitespace", () => {
+	test("requests and replies parse back to themselves", () => {
 		const requests: ChannelRequest[] = [
-			{ v: 1, id: "a", session: SESSION, op: "locate" },
-			{ v: 1, id: "b", session: SESSION, op: "set", setting: "budget", value: "20k with spaces" },
-			{ v: 1, id: "c", session: SESSION, op: "settings-reset" },
-			{ v: 1, id: "d", session: SESSION, op: "reset" },
-			{ v: 1, id: "e", session: SESSION, op: "read", path: "revisions/r1.json" },
-			{ v: 1, id: "f", session: SESSION, op: "list", path: "" },
+			{ session: SESSION, op: "locate" },
+			{ session: SESSION, op: "set", setting: "budget", value: "20k with spaces" },
+			{ session: SESSION, op: "settings-reset" },
+			{ session: SESSION, op: "reset" },
+			{ session: SESSION, op: "read", path: "revisions/r1.json" },
+			{ session: SESSION, op: "list", path: "" },
 		];
-		for (const request of requests) {
-			const command = encodeRequest(request);
-			expect(command).toStartWith(REQUEST_PREFIX);
-			expect(command).not.toMatch(/\s/);
-			expect(decodeRequest(command)).toEqual(request);
-			expect(decodeReply(command)).toBeUndefined();
-		}
-		const reply: ChannelReply = { v: 1, id: "a", ok: true, text: "", directory: "/p/.opencode/clm/clm-x", root: "/p" };
-		expect(decodeReply(encodeReply(reply))).toEqual(reply);
-		const content: ChannelReply = { v: 1, id: "b", ok: true, text: "", content: "{\"a\": 1}\n", names: ["r1.json"] };
-		expect(decodeReply(encodeReply(content))).toEqual(content);
-		expect(decodeRequest(encodeReply(reply))).toBeUndefined();
+		for (const request of requests) expect(parseRequest(JSON.parse(JSON.stringify(request)))).toEqual(request);
+		const reply: ChannelReply = { ok: true, text: "", directory: "/p/.opencode/clm/clm-x", root: "/p" };
+		expect(parseReply(JSON.parse(JSON.stringify(reply)))).toEqual(reply);
+		const content: ChannelReply = { ok: true, text: "", content: "{\"a\": 1}\n", names: ["r1.json"] };
+		expect(parseReply(content)).toEqual(content);
 	});
 
-	test("foreign and malformed commands decode to nothing", () => {
-		for (const command of ["session.list", "", REQUEST_PREFIX, `${REQUEST_PREFIX}!!`, `${REQUEST_PREFIX}${Buffer.from("[1]").toString("base64url")}`, undefined, 42]) {
-			expect(decodeRequest(command)).toBeUndefined();
+	test("malformed requests and replies parse to nothing", () => {
+		for (const value of [undefined, 42, "reset", [1], {}, { session: SESSION, op: "delete" }, { session: SESSION, op: "set", setting: "budget" }, { session: "", op: "reset" }, { op: "reset" }, { session: SESSION, op: "read" }]) {
+			expect(parseRequest(value)).toBeUndefined();
 		}
-		const encoded = (value: unknown) => REQUEST_PREFIX + Buffer.from(JSON.stringify(value)).toString("base64url");
-		expect(decodeRequest(encoded({ v: 2, id: "a", session: SESSION, op: "reset" }))).toBeUndefined();
-		expect(decodeRequest(encoded({ v: 1, id: "a", session: SESSION, op: "delete" }))).toBeUndefined();
-		expect(decodeRequest(encoded({ v: 1, id: "a", session: SESSION, op: "set", setting: "budget" }))).toBeUndefined();
-		expect(decodeRequest(encoded({ v: 1, id: "", session: SESSION, op: "reset" }))).toBeUndefined();
-		expect(decodeRequest(encoded({ v: 1, id: "a", op: "reset" }))).toBeUndefined();
-		expect(commandOf({ type: COMMAND_EVENT, properties: { command: "x" } })).toBe("x");
-		expect(commandOf({ type: "session.idle", properties: { command: "x" } })).toBeUndefined();
+		for (const value of [undefined, "ok", { ok: "yes", text: "" }, { ok: true }]) expect(parseReply(value)).toBeUndefined();
+		expect(parseReply({ ok: true, text: "", names: ["a", 1] })).toEqual({ ok: true, text: "" });
 	});
 
-	test("the client matches replies by id and times out", async () => {
-		let listener: (command: string) => void = () => undefined;
-		const sent: string[] = [];
-		let next = 0;
+	test("the client sends the session with the operation and checks the reply", async () => {
+		const sent: ChannelRequest[] = [];
 		const client = createChannelClient({
-			publish: async (command) => { sent.push(command); },
-			subscribe: (handler) => { listener = handler; return () => { listener = () => undefined; }; },
-			newId: () => `id${++next}`,
+			call: async (request) => {
+				sent.push(request);
+				return request.op === "reset" ? { ok: true, text: "done" } : { nonsense: true };
+			},
 			timeoutMs: 50,
 		});
-		const pending = client.request(SESSION, { op: "reset" });
-		expect(decodeRequest(sent[0])).toEqual({ v: 1, id: "id1", session: SESSION, op: "reset" });
-		listener(encodeReply({ v: 1, id: "other", ok: false, text: "not mine" }));
-		listener("session.list");
-		listener(encodeReply({ v: 1, id: "id1", ok: true, text: "done" }));
-		expect(await pending).toEqual({ v: 1, id: "id1", ok: true, text: "done" });
-		await expect(client.request(SESSION, { op: "locate" })).rejects.toBeInstanceOf(ChannelTimeout);
-		client.dispose();
+		expect(await client.request(SESSION, { op: "reset" })).toEqual({ ok: true, text: "done" });
+		expect(sent).toEqual([{ session: SESSION, op: "reset" }]);
+		await expect(client.request(SESSION, { op: "locate" })).rejects.toThrow("malformed reply");
 	});
 
-	test("a failed publish rejects at once", async () => {
-		const client = createChannelClient({ publish: async () => { throw new Error("offline"); }, subscribe: () => () => undefined, timeoutMs: 10_000 });
-		await expect(client.request(SESSION, { op: "reset" })).rejects.toThrow("offline");
+	test("no answer times out; a refused call rejects at once with its reason", async () => {
+		const silent = createChannelClient({ call: () => new Promise(() => undefined), timeoutMs: 30 });
+		await expect(silent.request(SESSION, { op: "reset" })).rejects.toBeInstanceOf(ChannelTimeout);
+		const refused = createChannelClient({ call: async () => Promise.reject({ code: "rpc.method_not_found" }), timeoutMs: 10_000 });
+		const started = performance.now();
+		await expect(refused.request(SESSION, { op: "reset" })).rejects.toThrow("rpc.method_not_found");
+		expect(performance.now() - started).toBeLessThan(2_000);
+		const offline = createChannelClient({ call: async () => { throw new Error("offline"); } });
+		await expect(offline.request(SESSION, { op: "reset" })).rejects.toThrow("offline");
 	});
 });
 
-interface Harness {
-	hooks: Hooks;
-	directory: string;
-	mirror: string;
-	toasts: string[];
-	replies: ChannelReply[];
-	published: string[];
+async function load() {
+	const h = await loadV2();
+	const handlers = h.rpc.get(CHANNEL.id);
+	if (!handlers?.request) throw new Error("the server registered no channel");
+	const mirror = join(h.directory, "mirrors");
+	const send = async (operation: ChannelOperation, session = SESSION) => (await handlers.request!({ ...operation, session })) as ChannelReply;
+	return { h, mirror, send };
 }
 
-async function load(knownSessions: string[] = [SESSION]): Promise<Harness> {
-	const directory = tempDir("clm-channel-");
-	const mirror = join(directory, "mirrors");
-	const harness: Harness = { hooks: {} as Hooks, directory, mirror, toasts: [], replies: [], published: [] };
-	const input = {
-		directory,
-		worktree: directory,
-		client: {
-			tui: {
-				showToast: async ({ body }: { body: { message: string } }) => harness.toasts.push(body.message),
-				publish: async ({ body }: { body: { type: string; properties: { command: string } } }) => {
-					harness.published.push(body.properties.command);
-					const reply = decodeReply(body.properties.command);
-					if (reply) harness.replies.push(reply);
-				},
-			},
-			app: { log: async () => undefined },
-			session: {
-				get: async ({ path }: { path: { id: string } }) =>
-					knownSessions.includes(path.id) ? { data: { id: path.id } } : { error: { name: "NotFoundError" } },
-			},
-		},
-	} as unknown as PluginInput;
-	harness.hooks = await server(input, { mirrorDir: mirror });
-	return harness;
-}
-
-async function send(harness: Harness, request: (ChannelOperation & { id: string; session: string }) | string): Promise<void> {
-	const command = typeof request === "string" ? request : encodeRequest({ ...request, v: 1 } as ChannelRequest);
-	await harness.hooks.event!({ event: { type: COMMAND_EVENT, properties: { command } } as never });
-	// The reply is published on a later microtask.
-	await Bun.sleep(5);
-}
-
-const overrides = (harness: Harness, sessionID = SESSION) => {
-	const path = join(harness.mirror, `clm-${sessionID}`, "overrides.json");
+const overrides = (mirror: string, sessionID = SESSION) => {
+	const path = join(mirror, `clm-${sessionID}`, "overrides.json");
 	return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined;
 };
 
+/** One `context` request, so the session has state to reset. */
+async function request(h: Harness) {
+	const messages = conversation();
+	messages.push(assistant("a9", "done"));
+	await h.hooks.get("context")!({ sessionID: SESSION, agent: "build", model: { providerID: "p", id: "m" }, system: [{ type: "text", text: "base" }], messages: ocToV2(messages), tools: {} });
+}
+
 describe("server channel handler", () => {
-	test("locate names the session directory and the server root", async () => {
-		const h = await load();
-		await send(h, { id: "1", session: SESSION, op: "locate" });
-		expect(h.replies).toEqual([{ v: 1, id: "1", ok: true, text: "", directory: join(h.mirror, `clm-${SESSION}`), root: h.directory }]);
+	test("the server registers the channel", async () => {
+		const { h } = await load();
+		expect([...h.rpc.keys()]).toEqual([CHANNEL.id]);
 	});
 
-	test("set validates, writes overrides.json and confirms with a toast", async () => {
-		const h = await load();
-		await send(h, { id: "1", session: SESSION, op: "set", setting: "budget", value: "20k" });
-		expect(h.replies).toEqual([{ v: 1, id: "1", ok: true, text: "Budget: 20k" }]);
-		expect(overrides(h)).toEqual({ version: 1, overrides: { budget: 20_000 } });
-		expect(h.toasts).toContain("CLM Budget: 20k.");
+	test("locate names the session directory and the server root", async () => {
+		const { h, mirror, send } = await load();
+		expect(await send({ op: "locate" })).toEqual({ ok: true, text: "", directory: join(mirror, `clm-${SESSION}`), root: h.directory });
+	});
 
-		await send(h, { id: "2", session: SESSION, op: "set", setting: "budget", value: "lots" });
-		expect(h.replies[1]).toMatchObject({ id: "2", ok: false });
-		expect(overrides(h)).toEqual({ version: 1, overrides: { budget: 20_000 } });
+	test("set validates and writes overrides.json; settings-reset clears it", async () => {
+		const { mirror, send } = await load();
+		expect(await send({ op: "set", setting: "budget", value: "20k" })).toEqual({ ok: true, text: "Budget: 20k" });
+		expect(overrides(mirror)).toEqual({ version: 1, overrides: { budget: 20_000 } });
 
-		await send(h, { id: "3", session: SESSION, op: "settings-reset" });
-		expect(h.replies[2]).toMatchObject({ id: "3", ok: true });
-		expect(overrides(h)).toEqual({ version: 1, overrides: {} });
+		expect(await send({ op: "set", setting: "budget", value: "lots" })).toMatchObject({ ok: false });
+		expect(overrides(mirror)).toEqual({ version: 1, overrides: { budget: 20_000 } });
+
+		expect(await send({ op: "settings-reset" })).toMatchObject({ ok: true });
+		expect(overrides(mirror)).toEqual({ version: 1, overrides: {} });
+	});
+
+	test("a change over the channel is what /clm reports next", async () => {
+		const { h, send } = await load();
+		await send({ op: "set", setting: "budget", value: "20k" });
+		await h.commands.get(STATUS_COMMAND)!.execute({ sessionID: SESSION, prompt: { text: "config budget" }, delivery: "steer" });
+		expect(h.synthetic.at(-1)!.text).toContain("20k");
 	});
 
 	test("reset drops the accepted revision", async () => {
-		const h = await load();
-		// One request so the session has state to reset.
-		const messages = conversation();
-		messages.push(assistant("a9", "done"));
-		const output = { messages } as never;
-		await h.hooks["experimental.chat.messages.transform"]!({}, output);
-		await send(h, { id: "1", session: SESSION, op: "reset" });
-		expect(h.replies).toEqual([{ v: 1, id: "1", ok: true, text: "CLM revision dropped" }]);
-		const state = JSON.parse(readFileSync(join(h.mirror, `clm-${SESSION}`, "state.json"), "utf8"));
+		const { h, mirror, send } = await load();
+		await request(h);
+		expect(await send({ op: "reset" })).toEqual({ ok: true, text: "CLM revision dropped" });
+		const state = JSON.parse(readFileSync(join(mirror, `clm-${SESSION}`, "state.json"), "utf8"));
 		expect(state.lastOutcome).toMatchObject({ kind: "reset", message: "/clm reset" });
-		expect(h.toasts).toContain("CLM revision dropped");
 	});
 
 	test("read and list answer from the session directory only", async () => {
-		const h = await load();
-		await send(h, { id: "0", session: SESSION, op: "set", setting: "budget", value: "20k" });
-		await send(h, { id: "1", session: SESSION, op: "list", path: "" });
-		await send(h, { id: "2", session: SESSION, op: "read", path: "overrides.json" });
-		await send(h, { id: "3", session: SESSION, op: "read", path: "missing.json" });
-		await send(h, { id: "4", session: SESSION, op: "list", path: "revisions" });
-		await send(h, { id: "5", session: SESSION, op: "read", path: "../../opencode.json" });
-		await send(h, { id: "6", session: SESSION, op: "read", path: "/etc/hostname" });
-		const byId = Object.fromEntries(h.replies.map((reply) => [reply.id, reply]));
-		expect(byId["1"]!.names).toContain("overrides.json");
-		expect(JSON.parse(byId["2"]!.content!)).toEqual({ version: 1, overrides: { budget: 20_000 } });
-		expect(byId["3"]).toEqual({ v: 1, id: "3", ok: true, text: "" });
-		expect(byId["4"]).toEqual({ v: 1, id: "4", ok: true, text: "" });
-		expect([byId["5"]!.ok, byId["6"]!.ok]).toEqual([false, false]);
-		expect(byId["5"]!.text).toContain("outside the session directory");
+		const { send } = await load();
+		await send({ op: "set", setting: "budget", value: "20k" });
+		expect((await send({ op: "list", path: "" })).names).toContain("overrides.json");
+		expect(JSON.parse((await send({ op: "read", path: "overrides.json" })).content!)).toEqual({ version: 1, overrides: { budget: 20_000 } });
+		expect(await send({ op: "read", path: "missing.json" })).toEqual({ ok: true, text: "" });
+		expect(await send({ op: "list", path: "revisions" })).toEqual({ ok: true, text: "" });
+		const up = await send({ op: "read", path: "../../opencode.json" });
+		const absolute = await send({ op: "read", path: "/etc/hostname" });
+		expect([up.ok, absolute.ok]).toEqual([false, false]);
+		expect(up.text).toContain("outside the session directory");
 	});
 
-	test("ignores foreign commands and refuses foreign sessions", async () => {
-		const h = await load();
-		await send(h, "session.list");
-		await send(h, encodeReply({ v: 1, id: "1", ok: true, text: "echo" }));
-		await send(h, `${REQUEST_PREFIX}garbage`);
-		expect(h.published).toEqual([]);
-
-		await send(h, { id: "2", session: "ses_elsewhere", op: "set", setting: "budget", value: "20k" });
-		await send(h, { id: "3", session: "ses_elsewhere", op: "reset" });
-		await send(h, { id: "4", session: "../escape", op: "reset" });
-		expect(h.replies.map((reply) => [reply.id, reply.ok])).toEqual([["2", false], ["3", false], ["4", false]]);
-		expect(existsSync(join(h.mirror, "clm-ses_elsewhere"))).toBe(false);
-		expect(overrides(h)).toBeUndefined();
+	test("refuses malformed requests, foreign sessions and bad session ids", async () => {
+		const mirror = join(tempDir("clm-channel-"), "mirrors");
+		const touched: string[] = [];
+		const host = {
+			opened: async () => undefined,
+			session: async (id: string) => {
+				touched.push(id);
+				throw new Error("must not open");
+			},
+		} as never;
+		const handle = channelHandler({ host, mirrorDir: mirror, directory: "/p", exists: async (id) => id === SESSION });
+		expect(await handle("garbage")).toEqual({ ok: false, text: "malformed opencode-clm channel request" });
+		const replies = await Promise.all([
+			handle({ session: "ses_elsewhere", op: "set", setting: "budget", value: "20k" }),
+			handle({ session: "ses_elsewhere", op: "reset" }),
+			handle({ session: "../escape", op: "reset" }),
+		]);
+		expect(replies.map((reply) => reply.ok)).toEqual([false, false, false]);
+		expect(replies[0]!.text).toContain("no session ses_elsewhere");
+		expect(touched).toEqual([]);
+		expect(existsSync(join(mirror, "clm-ses_elsewhere"))).toBe(false);
 	});
 });

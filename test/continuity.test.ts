@@ -5,7 +5,7 @@ import { appendFile, mkdtemp, readFile, rm, stat, symlink, writeFile } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { tool, type ToolContext } from "@opencode-ai/plugin";
+import { z } from "zod";
 
 import { renderContextDocument } from "../src/context-document.ts";
 import {
@@ -30,6 +30,7 @@ import {
 	resolveAnnotation,
 	snapshotSource,
 	type LiveContextAnnotation,
+	type ToolContext,
 } from "../src/continuity.ts";
 import type { LiveContextMessage } from "../src/types.ts";
 
@@ -293,16 +294,7 @@ describe("AnnotationStore", () => {
 });
 
 describe("continuityTools", () => {
-	const context = (sessionID: string): ToolContext => ({
-		sessionID,
-		messageID: "msg_1",
-		agent: "build",
-		directory: "/tmp",
-		worktree: "/tmp",
-		abort: new AbortController().signal,
-		metadata() {},
-		async ask() {},
-	});
+	const context = (sessionID: string): ToolContext => ({ sessionID });
 
 	async function setup() {
 		const parent = await tempDir();
@@ -314,7 +306,6 @@ describe("continuityTools", () => {
 		const changes: string[] = [];
 		const stores = new Map<string, AnnotationStore>();
 		const tools = continuityTools({
-			schema: tool.schema,
 			store: (sessionID) => {
 				let store = stores.get(sessionID);
 				if (!store) stores.set(sessionID, (store = new AnnotationStore(join(parent, sessionID))));
@@ -335,15 +326,11 @@ describe("continuityTools", () => {
 		return typeof result === "string" ? result : (result as { output: string }).output;
 	}
 
-	test("tool() accepts the definitions and zod validates args", async () => {
-		const { tools } = await setup();
-		const annotate = tools[ANNOTATE_TOOL]!;
-		const wrapped = tool(annotate as Parameters<typeof tool>[0]);
-		expect(wrapped.description).toBe(annotate.description);
-		const shape = tool.schema.object(annotateArgs(tool.schema));
+	test("zod validates args", async () => {
+		const shape = z.object(annotateArgs());
 		expect(shape.safeParse({ action: "create", retention: "pin" }).success).toBe(true);
 		expect(shape.safeParse({ action: "delete" }).success).toBe(false);
-		const recall = tool.schema.object(recallArgs(tool.schema));
+		const recall = z.object(recallArgs());
 		expect(recall.safeParse({ id: "lc-000000000000", maxTokens: 64 }).success).toBe(false);
 		expect(recall.safeParse({ id: "lc-000000000000", maxTokens: 500 }).success).toBe(true);
 	});

@@ -72,15 +72,15 @@ export function createLocator(deps: {
 }
 
 /**
- * `/clm reset` from the TUI: over the channel (no model turn). When the server plugin does not
- * answer (not loaded there, an older version, or CLM disabled), fall back to the server
- * command, as before the channel: it costs one model turn, and the toast says so.
+ * `/clm reset` from the TUI: over the channel. When the server plugin does not answer (an
+ * older version without the channel, or CLM disabled), fall back to the server's `/clm reset`
+ * command, which posts its reply in the session.
  */
 export async function resetSession(deps: {
 	sessionID: string;
 	ask(sessionID: string, operation: ChannelOperation): Promise<ChannelReply>;
-	/** `api.client.session.command`, flat v2 parameters. */
-	command(parameters: { sessionID: string; command: string; arguments: string }): Promise<{ error?: unknown } | undefined>;
+	/** `ctx.client.session.command`. */
+	command(parameters: { sessionID: string; name: string; text: string }): Promise<unknown>;
 	toast(message: string, variant?: "info" | "warning"): void;
 }): Promise<"channel" | "command"> {
 	try {
@@ -88,13 +88,9 @@ export async function resetSession(deps: {
 		return "channel";
 	} catch (error) {
 		if (!(error instanceof ChannelTimeout)) throw error;
-		deps.toast(`${error.message}. Sent /clm reset as a command instead; it costs one model turn.`, "warning");
-		// The command runs a model turn; do not wait for it.
+		deps.toast(`${error.message}. Sent /clm reset as a server command instead.`, "warning");
 		void Promise.resolve()
-			.then(() => deps.command({ sessionID: deps.sessionID, command: "clm", arguments: "reset" }))
-			.then((result) => {
-				if (result?.error !== undefined) deps.toast(`/clm reset failed: ${JSON.stringify(result.error)}`, "warning");
-			})
+			.then(() => deps.command({ sessionID: deps.sessionID, name: "clm", text: "reset" }))
 			.catch((failure: unknown) => deps.toast(`/clm reset failed: ${failure instanceof Error ? failure.message : String(failure)}`, "warning"));
 		return "command";
 	}

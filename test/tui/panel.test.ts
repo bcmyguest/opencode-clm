@@ -6,7 +6,7 @@ import { RGBA } from "@opentui/core";
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
 
 import type { Key } from "../../src/panel/keys.ts";
-import { createPanel, KEY_BINDINGS, PANEL_MODE, toStyledText } from "../../src/tui/panel.ts";
+import { createPanel, KEY_BINDINGS, PANEL_MODE, panelLayer, toStyledText, type PanelController, type PanelHost } from "../../src/tui/panel.ts";
 import { richModel } from "../panel/model-fixture.ts";
 
 let setup: TestRendererSetup | undefined;
@@ -16,57 +16,57 @@ afterEach(() => {
 	setup = undefined;
 });
 
-const theme = new Proxy({}, {
-	get: (_target, name) => (name === "thinkingOpacity" ? 1 : RGBA.fromHex(name === "warning" ? "#ffaa00" : "#cccccc")),
-});
+const grey = RGBA.fromHex("#cccccc");
+const amber = RGBA.fromHex("#ffaa00");
+/** The parts of an OpenCode 2 ResolvedTheme the panel reads. */
+const theme = {
+	text: { base: grey, muted: grey, faint: grey, action: { primary: { base: grey } }, feedback: { warning: { base: amber }, error: { base: grey }, success: { base: grey } } },
+	markdown: { link: grey },
+	diff: { text: { added: grey, removed: grey } },
+	border: { base: grey },
+};
 
 function fakeApi(renderer: TestRendererSetup["renderer"]) {
-	const calls = { layers: [] as Array<{ mode?: string; bindings: Array<{ key: string; cmd: () => void }> }>, modes: [] as string[], popped: 0, dropped: 0, dialogs: 0 };
-	const api = {
+	const calls = { modes: [] as string[], popped: 0, dialogs: 0 };
+	let panel: PanelController | undefined;
+	const layer = panelLayer((key) => panel?.dispatch(key), () => panel !== undefined && !panel.disposed);
+	const api: PanelHost = {
 		renderer,
-		theme: { current: theme },
-		mode: {
-			current: () => calls.modes.at(-1) ?? "base",
-			push: (mode: string) => {
-				calls.modes.push(mode);
-				return () => {
-					calls.popped++;
-				};
-			},
+		theme: () => theme as never,
+		pushMode: (mode: string) => {
+			calls.modes.push(mode);
+			return () => {
+				calls.popped++;
+			};
 		},
-		keymap: {
-			registerLayer: (layer: { mode?: string; bindings: Array<{ key: string; cmd: () => void }> }) => {
-				calls.layers.push(layer);
-				return () => {
-					calls.dropped++;
-				};
-			},
-		},
-		ui: {
-			dialog: { replace: () => calls.dialogs++, clear: () => undefined },
-			DialogPrompt: (props: unknown) => props,
+		prompt: async () => {
+			calls.dialogs++;
+			return undefined;
 		},
 	};
-	return { api: api as never, calls };
+	return { api, calls, layer, attach: (controller: PanelController) => (panel = controller) };
 }
 
-function press(calls: ReturnType<typeof fakeApi>["calls"], hostKey: string) {
-	const binding = calls.layers[0]!.bindings.find((item) => item.key === hostKey);
-	if (!binding) throw new Error(`no binding for ${hostKey}`);
-	binding.cmd();
+/** Presses a host key through the panel's key layer, as the host dispatches a binding. */
+function press(h: ReturnType<typeof fakeApi>, hostKey: string) {
+	const command = h.layer.commands!.find((item) => item.bind === hostKey);
+	if (!command) throw new Error(`no binding for ${hostKey}`);
+	const enabled = typeof h.layer.enabled === "function" ? h.layer.enabled() : h.layer.enabled ?? true;
+	if (enabled) void command.run();
 }
 
 describe("tui panel", () => {
 	test("renders the overview, switches pages through the key layer, closes cleanly", async () => {
 		setup = await createTestRenderer({ width: 100, height: 30 });
-		const { api, calls } = fakeApi(setup.renderer);
+		const h = fakeApi(setup.renderer);
+		const { api, calls } = h;
 		let closed = 0;
-		const panel = createPanel(api, {
+		const panel = h.attach(createPanel(api, {
 			page: "overview",
 			load: async () => richModel(),
 			apply: async () => "not yet",
 			onClose: () => closed++,
-		});
+		}));
 		setup.renderer.root.add(panel.renderable);
 		await panel.reload();
 		await setup.renderOnce();
@@ -77,68 +77,72 @@ describe("tui panel", () => {
 		expect(frame).toContain("Context size · 4 requests");
 		expect(frame).toContain("fixed overhead ~9.0k");
 		expect(calls.modes).toEqual([PANEL_MODE]);
-		expect(calls.layers[0]!.mode).toBe(PANEL_MODE);
+		expect(h.layer.mode).toBe(PANEL_MODE);
 
-		press(calls, "left");
-		press(calls, "left");
-		press(calls, "left");
+		press(h, "left");
+		press(h, "left");
+		press(h, "left");
 		await setup.renderOnce();
 		expect(setup.captureCharFrame()).toContain("▼");
 
-		press(calls, "4");
+		press(h, "4");
 		await setup.renderOnce();
 		frame = setup.captureCharFrame();
 		expect(frame).toContain("[4:settings]");
 		expect(frame).toMatch(/› CLM editing +on/);
 
-		press(calls, "down");
-		press(calls, "return");
+		press(h, "down");
+		press(h, "return");
 		expect(calls.dialogs).toBe(1); // budget has no choices: text prompt
 
-		press(calls, "up");
-		press(calls, "return"); // editing: apply → stub error message
+		press(h, "up");
+		press(h, "return"); // editing: apply → stub error message
 		await Bun.sleep(10);
 		await setup.renderOnce();
 		expect(setup.captureCharFrame()).toContain("⚠ not yet");
 
-		press(calls, "3");
-		press(calls, "down");
-		press(calls, "return");
+		press(h, "3");
+		press(h, "down");
+		press(h, "return");
 		await setup.renderOnce();
 		expect(setup.captureCharFrame()).toMatch(/2 old answer +~ 2 new answer/);
 
-		press(calls, "q");
+		press(h, "q");
 		expect(closed).toBe(1);
 		expect(calls.popped).toBe(1);
-		expect(calls.dropped).toBe(1);
+		// The layer switches off with the panel: keys no longer reach it.
+		press(h, "q");
+		expect([closed, calls.popped]).toEqual([1, 1]);
 	});
 
 	test("ctrl+c closes; removing the panel from the screen releases its key mode", async () => {
 		setup = await createTestRenderer({ width: 100, height: 30 });
-		const { api, calls } = fakeApi(setup.renderer);
+		const h = fakeApi(setup.renderer);
+		const { api, calls } = h;
 		let closed = 0;
 		let disposed = 0;
-		const panel = createPanel(api, { page: "overview", load: async () => richModel(), apply: async () => undefined, onClose: () => closed++, onDispose: () => disposed++ });
+		const panel = h.attach(createPanel(api, { page: "overview", load: async () => richModel(), apply: async () => undefined, onClose: () => closed++, onDispose: () => disposed++ }));
 		setup.renderer.root.add(panel.renderable);
 		await panel.reload();
-		press(calls, "ctrl+c");
-		expect([closed, calls.popped, calls.dropped, disposed]).toEqual([1, 1, 1, 1]);
+		press(h, "ctrl+c");
+		expect([closed, calls.popped, panel.disposed, disposed]).toEqual([1, 1, true, 1]);
 
 		const second = fakeApi(setup.renderer);
-		const other = createPanel(second.api, { page: "overview", load: async () => richModel(), apply: async () => undefined, onClose: () => closed++, onDispose: () => disposed++ });
+		const other = second.attach(createPanel(second.api, { page: "overview", load: async () => richModel(), apply: async () => undefined, onClose: () => closed++, onDispose: () => disposed++ }));
 		setup.renderer.root.add(other.renderable);
 		await other.reload();
 		// The host unmounts the route without q/Esc (another navigate): no close, but the mode goes.
 		setup.renderer.root.remove(other.renderable);
-		expect([closed, second.calls.popped, second.calls.dropped, disposed]).toEqual([1, 1, 1, 2]);
+		expect([closed, second.calls.popped, other.disposed, disposed]).toEqual([1, 1, true, 2]);
 	});
 
 	test("settings apply: Enter cycles the value through apply, reloads, and confirms the value in force", async () => {
 		setup = await createTestRenderer({ width: 100, height: 30 });
-		const { api, calls } = fakeApi(setup.renderer);
+		const h = fakeApi(setup.renderer);
+		const { api } = h;
 		const applied: Array<[string, string]> = [];
 		let editing = "on";
-		const panel = createPanel(api, {
+		const panel = h.attach(createPanel(api, {
 			page: "settings",
 			load: async () => {
 				const model = richModel();
@@ -151,10 +155,10 @@ describe("tui panel", () => {
 				return undefined;
 			},
 			onClose: () => undefined,
-		});
+		}));
 		setup.renderer.root.add(panel.renderable);
 		await panel.reload();
-		press(calls, "return");
+		press(h, "return");
 		await Bun.sleep(10);
 		await setup.renderOnce();
 		expect(applied).toEqual([["editing", "off"]]);

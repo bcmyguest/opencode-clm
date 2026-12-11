@@ -1,5 +1,5 @@
 /**
- * Parity block 6 in the real opencode TUI (1.18.34): the footer right of the session prompt,
+ * Parity block 6 in the real opencode TUI (OpenCode 2.2.6): the footer right of the session prompt,
  * the settings page's detail lines and its "Reset to defaults" row. Gated like the other
  * e2e cases (OPENCODE_CLM_E2E=1).
  */
@@ -8,7 +8,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { Case, CASE_TIMEOUT_MS, cleanup, ENABLED, mirrorEdit } from "./harness.ts";
-import { bash, steps, text } from "./mock-server.ts";
+import { shell, steps, text } from "./mock-server.ts";
 import { TuiDriver } from "./tui-driver.ts";
 
 afterAll(cleanup);
@@ -19,14 +19,14 @@ const REPLACEMENT_PY = `"[note: REPLACED_" + "BETA]"`;
 describe.skipIf(!ENABLED)("opencode-clm status surfaces in the TUI", () => {
 	test("footer, settings details and the reset row", async () => {
 		const c = new Case("tui-surfaces", steps(
-			bash("echo ALPHA_$((6*7))_OUTPUT", "Print the marker"),
-			(request: { mirrorPath?: string }) => bash(mirrorEdit(request.mirrorPath!, MARKER_PY, "replace", REPLACEMENT_PY), "Rewrite"),
+			shell("echo ALPHA_$((6*7))_OUTPUT", "Print the marker"),
+			(request: { mirrorPath?: string }) => shell(mirrorEdit(request.mirrorPath!, MARKER_PY, "replace", REPLACEMENT_PY), "Rewrite"),
 			text("E2E_DONE"),
 		), { plugin: { budget: "16k", reserve: 512 } });
 		await c.run(["Run the e2e script."]);
 		const requests = c.mock.requests.length;
 
-		const tui = new TuiDriver(c, ["-s", c.sessionID()]);
+		const tui = new TuiDriver(c, ["--standalone", "-s", c.sessionID()]);
 		try {
 			expect(await tui.waitFor(/E2E_DONE/, 60_000)).toBe(true);
 			// The footer: the newest size (~ for an estimate) against the 16k budget, revision 1.

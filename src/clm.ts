@@ -147,10 +147,24 @@ const CHARS_PER_TOKEN = 4;
  */
 const MAX_CONVERSATION_SHARE = 0.25;
 
-/** Index after the pinned prefix: everything up to and including the first user message. */
+/**
+ * Index after the pinned prefix: everything up to and including the first user message. An
+ * OpenCode 2 compaction summary (a user message with `summary: true`) stays editable.
+ */
 export function pinnedCount(raw: readonly OcMessage[]): number {
 	const first = raw.findIndex((message) => message.info.role === "user");
-	return first < 0 ? 0 : first + 1;
+	if (first < 0) return 0;
+	return raw[first]!.info.summary === true ? first : first + 1;
+}
+
+/** The session a fork was made from, set by the host before the fork's first request. */
+export interface ForkOrigin {
+	sessionID: string;
+	directory: string;
+	/** The fork's creation time (ms), when OpenCode reported it. */
+	created?: number;
+	/** Stored message times by id, where request messages carry none (OpenCode 2). */
+	times?: ReadonlyMap<string, { created: number; completed?: number }>;
 }
 
 export interface ObservedRequest {
@@ -239,7 +253,7 @@ export class ClmSession {
 	 * (a fork, `Session.fork` copies metadata). The first transform restores the newest of the
 	 * origin's checkpoints whose source the forked history still contains, then clears it.
 	 */
-	forkOrigin?: { sessionID: string; directory: string; /** The fork's creation time (ms), when OpenCode reported it. */ created?: number };
+	forkOrigin?: ForkOrigin;
 	/** The origin's annotations from cloned session metadata (a fork without a mirror); used when the origin's store yields none. */
 	forkPersisted?: LiveContextAnnotation[];
 	/** Set when a fork's first request copied annotations in; the plugin then persists them (no mirror). */
@@ -353,8 +367,8 @@ export class ClmSession {
 
 	/**
 	 * Re-read overrides.json when it changed (stat: mtime, size, inode) and activate it.
-	 * Runs before every request and every `/clm` command, so a change written by the TUI or
-	 * the server's `/clm config` applies from the next request. Invalid keys are dropped; a
+	 * Runs before every request and every `/clm` command, so a change written by `/clm config`
+	 * applies from the next request. Invalid keys are dropped; a
 	 * set that does not resolve falls back to the base settings; a steering document that
 	 * does not load leaves the session protocol-only. Each case is kept in `settingsWarning`.
 	 * `force` re-reads even when the file looks unchanged.
@@ -383,7 +397,7 @@ export class ClmSession {
 			staged = stageSettings(this.baseSettings, {}, { strict: false, loaded: this.baseSteering });
 		}
 		// Only warnings about saved settings toast here. The base steering document failing
-		// again (no override names another path) already toasted once at load (index.ts).
+		// again (no override names another path) was already logged once at load (src/v2.ts).
 		const alerting = [...warnings];
 		if (staged.steeringError) {
 			const warning = `steering document not loaded: ${staged.steeringError}`;
@@ -1108,7 +1122,7 @@ export class ClmSession {
 	 * point is the newest completion among the messages created before the fork itself
 	 * (OpenCode keeps message times in a fork); newer messages are the fork's own.
 	 */
-	private async copyForkAnnotations(origin: { sessionID: string; directory: string; created?: number }, raw: readonly OcMessage[], effective: readonly LiveContextMessage[]): Promise<void> {
+	private async copyForkAnnotations(origin: ForkOrigin, raw: readonly OcMessage[], effective: readonly LiveContextMessage[]): Promise<void> {
 		let annotations: LiveContextAnnotation[] = [];
 		try {
 			annotations = await new AnnotationStore(origin.directory).list();
@@ -1116,15 +1130,16 @@ export class ClmSession {
 			await this.log({ event: "annotations-unreadable", origin: origin.sessionID, error: describe(error) });
 		}
 		// Without a mirror the origin's directory is usually out of reach too: fall back to the
-		// set the origin kept in OpenCode's metadata, which the fork cloned (index.ts).
+		// set the origin kept in OpenCode's metadata, which the fork cloned (src/host.ts).
 		if (annotations.length === 0) annotations = this.forkPersisted ?? [];
 		this.forkPersisted = undefined;
 		if (annotations.length === 0) return;
 		let cutoff: number | undefined;
 		for (const { info } of raw) {
-			const created = Number(info.time?.created ?? 0);
+			const time = origin.times?.get(info.id) ?? info.time;
+			const created = Number(time?.created ?? 0);
 			if (origin.created !== undefined && created >= origin.created) continue;
-			const end = Number(info.time?.completed ?? 0) || created;
+			const end = Number(time?.completed ?? 0) || created;
 			if (cutoff === undefined || end > cutoff) cutoff = end;
 		}
 		const copied = forkAnnotations(annotations, effective, { sessionId: this.sessionID, ...(cutoff !== undefined ? { cutoff } : {}) });

@@ -1,12 +1,23 @@
 // Tab completion for typed `/clm …` lines in the TUI prompt. OpenCode has no argument
 // completion for commands (its slash menu closes at the first space), so the TUI plugin
-// completes inline: Tab extends the line to the longest common prefix of the matching items
+// binds Tab in a key layer and completes inline: Tab extends the line to the longest common prefix of the matching items
 // and lists them when several remain. Items follow pi-clm's `getArgumentCompletions`
 // (pi src/index.ts:961-980) plus `budget` and setting values. Written for this package.
 
 import { PAGES } from "../panel/command.ts";
 import { SETTING_NAMES, settingDescriptor } from "../settings-table.ts";
-import type { FocusedPrompt, InterceptContext } from "./intercept.ts";
+
+/** The parts of a key binding's context this uses: the event, and how to keep it from the host. */
+export interface InterceptContext {
+	event: { name?: string; shift?: boolean; ctrl?: boolean; meta?: boolean };
+	consume(): void;
+}
+
+/** The focused prompt: host internals (textarea `plainText` / `setText`), checked at runtime. */
+export interface FocusedPrompt {
+	plainText?: unknown;
+	setText?: (text: string) => void;
+}
 
 const PREFIX = "/clm ";
 
@@ -65,7 +76,7 @@ export function completeClmLine(text: string): Completion | undefined {
 
 export interface TabDeps {
 	focused(): (FocusedPrompt & { cursorOffset?: unknown }) | null | undefined;
-	/** False when `/clm` is not this package's (as for Enter). */
+	/** False when `/clm` is not this package's (`commands: false`). */
 	owned(): boolean;
 	/** Shows the remaining items when Tab cannot extend the line. */
 	show(items: readonly string[]): void;

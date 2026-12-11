@@ -1,69 +1,67 @@
-// TUI side of opencode-clm: the `/clm` panel route, its slash row and palette command,
-// the Enter intercept that handles typed `/clm …` lines without a model turn, and live
-// reloads while the panel is open. Written for this package (v0.2.0 design §2–§3).
+// TUI side of opencode-clm on OpenCode 2: the `/clm` panel route, the `/clm` slash command
+// that runs typed `/clm …` lines in the TUI without a model turn, Tab completion for them,
+// the prompt footer, and live reloads while the panel is open. Written for this package.
 
-import type { TuiPlugin, TuiPluginApi } from "@opencode-ai/plugin/tui";
+import type { Plugin } from "@opencode/plugin/tui";
 
-import { userOwnsStatusCommand } from "../commands.ts";
-import { type ClmCommand, type Page } from "../panel/command.ts";
+import { CHANNEL, createChannelClient, type ChannelOperation, type ChannelReply, type ChannelRequest } from "../channel.ts";
+import { STATUS_COMMAND } from "../commands.ts";
 import { changeSetting, overridesValues, resetSettings, sessionValues, showSetting } from "../overrides.ts";
-import { COMMAND_EVENT, commandOf, createChannelClient, type ChannelOperation, type ChannelReply } from "../channel.ts";
-import { createLocator, resetSession } from "./locator.ts";
-import { outsideMessage, resolveSource, sourceOverrides, type FileApi, type SessionSource } from "./remote.ts";
-import type { SettingsValues } from "../settings-table.ts";
-import { interceptTab } from "./complete.ts";
-import { interceptEnter } from "./intercept.ts";
+import { parseClmCommand, type ClmCommand, type Page } from "../panel/command.ts";
+import type { SessionFiles } from "../panel/files.ts";
+import type { Key } from "../panel/keys.ts";
 import { buildPanelModel, type PanelModel } from "../panel/model.ts";
+import { fallbackBudget, settingsView } from "../panel/settings-view.ts";
 import { formatTokenCount } from "../panel/timeline.ts";
 import { readSessionDirectory, sessionDirectory, type SessionReader } from "../session-files.ts";
+import type { SettingsValues } from "../settings-table.ts";
 import { resolveSettings, type ClmSettings } from "../settings.ts";
-import { fallbackBudget, footerText, latestUsage, modelLimits, overridesNewer, RESET_NOW, RESET_ROW, resetRow, serverBase, serverPluginOptions, settingsView } from "./data.ts";
-import type { SessionFiles } from "../panel/files.ts";
-import { createFooter, createPanel, type PanelController } from "./panel.ts";
+import { interceptTab } from "./complete.ts";
+import { footerText, latestUsage, modelLimits, overridesNewer, RESET_NOW, RESET_ROW, resetRow, serverBase } from "./data.ts";
+import { createLocator, resetSession } from "./locator.ts";
+import { createFooter, createPanel, panelLayer, type HostView, type PanelController } from "./panel.ts";
+import { outsideMessage, resolveSource, sourceOverrides, type SessionSource } from "./remote.ts";
+
+type Context = Plugin.Context;
 
 export const PANEL_ROUTE = "opencode-clm.panel";
 const OPEN_COMMAND = "opencode-clm.panel.open";
+const TAB_COMMAND = "opencode-clm.complete";
 const RELOAD_DEBOUNCE_MS = 250;
-/** The package's server entry, to recognise a `file://` spec in the server plugin list. */
-const PACKAGE_INDEX_URL = new URL("../../index.ts", import.meta.url).href;
 
 const PAGES = new Set<Page>(["overview", "input", "edits", "settings"]);
 /** `/clm path` names how this TUI reads the files. */
 const SOURCE_LABEL: Record<SessionSource["kind"], string> = {
 	local: "local disk",
-	remote: "server file API",
 	channel: "server plugin channel",
 	outside: "unreadable from this TUI",
 };
-/** Reads nothing: a session directory the attached TUI cannot reach. */
+/** Reads nothing: a session directory the TUI cannot reach. */
 const NO_READER: SessionReader = { name: "none", isDirectory: async () => false, readText: async () => undefined, list: async () => [], stamp: async () => undefined };
 
 function describe(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
-export const tui: TuiPlugin = async (api, tuiOptions) => {
+/** The session id of an OpenCode 2 event (`{ data: { sessionID } }`). */
+function eventSession(event: unknown): unknown {
+	const record = event as { data?: { sessionID?: unknown }; properties?: { sessionID?: unknown } } | undefined;
+	return record?.data?.sessionID ?? record?.properties?.sessionID;
+}
+
+export async function setup(ctx: Context): Promise<() => void> {
 	let active: { controller: PanelController; sessionID: string } | undefined;
 	let reloadTimer: ReturnType<typeof setTimeout> | undefined;
 
-	/** Settings as the server resolves them: its plugin entry's options, else this plugin's. */
-	const settings = (): ClmSettings => {
-		const fromServer = serverPluginOptions(api.state.config.plugin, PACKAGE_INDEX_URL);
-		const options = fromServer ?? ((tuiOptions ?? {}) as Record<string, unknown>);
-		return resolveSettings(options, process.env, api.state.path.directory);
-	};
+	/** The project directory the server runs in. */
+	const projectDirectory = () => ctx.location?.directory ?? process.cwd();
+	/** Settings as the server resolves them: the options of the same plugin entry. */
+	const settings = (): ClmSettings => resolveSettings((ctx.options ?? {}) as Record<string, unknown>, process.env, projectDirectory());
+	const host: HostView = { renderer: ctx.renderer, theme: () => ctx.theme };
 
 	// ---- the channel to the server plugin (src/channel.ts) --------------------------------
-	const channel = createChannelClient({
-		publish: async (command) => {
-			const result = await api.client.tui.publish({ body: { type: COMMAND_EVENT, properties: { command } } });
-			if (result.error !== undefined) throw new Error(`publishing to the server failed: ${JSON.stringify(result.error)}`);
-		},
-		subscribe: (handler) => api.event.on(COMMAND_EVENT, (event) => {
-			const command = commandOf(event);
-			if (command !== undefined) handler(command);
-		}),
-	});
+	const rpc = ctx.client.rpc(CHANNEL as never) as unknown as { request(input: ChannelRequest): Promise<unknown> };
+	const channel = createChannelClient({ call: (request) => rpc.request(request) });
 
 	/** Sends one operation; throws the server's error text, or a timeout. */
 	const ask = async (sessionID: string, operation: ChannelOperation, timeoutMs?: number): Promise<ChannelReply> => {
@@ -81,8 +79,7 @@ export const tui: TuiPlugin = async (api, tuiOptions) => {
 	/** `write`: the source a setting change goes to (never the read-only same-disk guess). */
 	const source = (sessionID: string, options: { write?: boolean } = {}): Promise<SessionSource> => resolveSource({
 		ownDirectory: sessionDirectory(settings().mirrorDir, sessionID),
-		serverRoot: api.state.path.directory,
-		file: api.client.file as unknown as FileApi,
+		serverRoot: projectDirectory(),
 		locate: () => locator.locate(sessionID),
 		located: () => locator.fresh(sessionID),
 		relocate: () => {
@@ -108,30 +105,36 @@ export const tui: TuiPlugin = async (api, tuiOptions) => {
 	};
 
 	/**
-	 * Base and effective settings of a session. The server is the authority on the base:
-	 * once it wrote snapshot.json, the base is the server's (`serverBase`), so a TUI whose
-	 * environment resolves differently still merges and validates as the server would.
-	 * Before the first request, the TUI's own resolution of the server's options stands in.
-	 * Editing base = state.json's `enabled`. Effective = base + the session's overrides.json.
+	 * Base and effective settings of a session. Once the server wrote snapshot.json, the base is
+	 * the server's (`serverBase`), so a TUI whose environment resolves differently still merges
+	 * and validates as the server would. Editing base = state.json's `enabled`. Effective = base
+	 * + the session's overrides.json.
 	 */
 	const sessionSettings = async (sessionID: string, from: SessionSource, files: Pick<SessionFiles, "state" | "snapshot">) => {
-		const own = settings();
-		const { base, source: baseSource } = serverBase(own, files.snapshot);
+		const { base } = serverBase(settings(), files.snapshot);
 		const stored = files.state && typeof files.state === "object" ? (files.state as { enabled?: unknown }).enabled : undefined;
 		const baseEditing = typeof stored === "boolean" ? stored : true;
 		const read = from.kind === "local"
 			? await sessionValues(from.directory, base, baseEditing)
 			: overridesValues(await sourceOverrides(from), base, baseEditing, channelWrites.get(sessionID));
 		const values: { base: SettingsValues; effective: SettingsValues } = { base: { editing: baseEditing, settings: base }, effective: read.values };
-		return { base, baseSource, baseEditing, directory: from.directory, values, ...(read.warning ? { warning: read.warning } : {}), ...(read.mtimeMs !== undefined ? { overridesAt: read.mtimeMs } : {}) };
+		return { base, baseEditing, directory: from.directory, values, ...(read.warning ? { warning: read.warning } : {}), ...(read.mtimeMs !== undefined ? { overridesAt: read.mtimeMs } : {}) };
+	};
+
+	/** The session's messages; synced once when the TUI holds none yet. */
+	const messages = async (sessionID: string): Promise<unknown[]> => {
+		const list = ctx.data.session.message.list(sessionID);
+		if (list.length > 0) return list;
+		await ctx.data.session.message.sync(sessionID).catch(() => undefined);
+		return ctx.data.session.message.list(sessionID);
 	};
 
 	const loadModel = async (sessionID: string): Promise<PanelModel> => {
 		const from = await source(sessionID);
 		const files = await readFiles(sessionID, from);
-		const messages = api.state.session.messages(sessionID);
-		const latest = latestUsage(messages);
-		const limits = modelLimits(messages, api.state.provider);
+		const history = await messages(sessionID);
+		const latest = latestUsage(history);
+		const limits = modelLimits(history, ctx.data.location.model.list() ?? []);
 		const current = await sessionSettings(sessionID, from, files);
 		const budget = fallbackBudget(current.values.effective.settings, limits);
 		// overrides.json written after the last request: its budget is in force from the next
@@ -149,28 +152,27 @@ export const tui: TuiPlugin = async (api, tuiOptions) => {
 	};
 
 	/** Drops the session's settings changes, locally or through the server. */
-	const resetSessionSettings = async (sessionID: string): Promise<{ viaServer: boolean }> => {
+	const resetSessionSettings = async (sessionID: string): Promise<void> => {
 		const from = await source(sessionID, { write: true });
 		if (from.kind === "local") {
 			await resetSettings(from.directory);
-			return { viaServer: false };
+			return;
 		}
 		await ask(sessionID, { op: "settings-reset" });
 		channelWrites.set(sessionID, Date.now());
-		return { viaServer: true };
 	};
 
 	/**
-	 * Validates and saves one setting; returns `Label: value` and whether the server
-	 * confirmed it with its own toast. Local files: written here (overrides.json, which the
-	 * server reads before each request). Otherwise the server applies it over the channel.
+	 * Validates and saves one setting; returns `Label: value`. Local files: written here
+	 * (overrides.json, which the server reads before each request). Otherwise the server
+	 * applies it over the channel.
 	 */
-	const applySetting = async (sessionID: string, name: string, value: string): Promise<{ text: string; viaServer: boolean }> => {
+	const applySetting = async (sessionID: string, name: string, value: string): Promise<string> => {
 		const from = await source(sessionID, { write: true });
 		if (from.kind !== "local") {
 			const reply = await ask(sessionID, { op: "set", setting: name, value });
 			channelWrites.set(sessionID, Date.now());
-			return { text: reply.text, viaServer: true };
+			return reply.text;
 		}
 		const files = await readFiles(sessionID, from);
 		const current = await sessionSettings(sessionID, from, files);
@@ -178,44 +180,48 @@ export const tui: TuiPlugin = async (api, tuiOptions) => {
 			sessionDirectory: current.directory,
 			base: current.base,
 			baseEditing: current.baseEditing,
-			projectDirectory: api.state.path.directory,
+			projectDirectory: projectDirectory(),
 		}, name, value);
-		return { text: result.text, viaServer: false };
+		return result.text;
 	};
 
-	/** False when `/clm` belongs to someone else: `commands: false`, or a user-defined command. */
-	const owned = (): boolean => {
-		if (!settings().commands) return false;
-		return !userOwnsStatusCommand((api.state.config as { command?: unknown }).command);
-	};
+	/** False when `/clm` is not this package's: `commands: false`. */
+	const owned = (): boolean => settings().commands;
 
 	const currentSessionID = (): string | undefined => {
-		const route = api.route.current;
-		if (route.name === "session" && route.params && typeof route.params.sessionID === "string") return route.params.sessionID;
-		if (route.name === PANEL_ROUTE) return active?.sessionID;
+		const route = ctx.ui.router.current();
+		if (route.type === "session") return route.sessionID;
+		if (route.type === "plugin" && route.name === PANEL_ROUTE) return active?.sessionID;
 		return undefined;
 	};
+
+	const toast = (message: string, variant: "info" | "warning" = "info") => ctx.ui.toast.show({ variant, title: "CLM", message });
 
 	const open = (page: Page) => {
 		const sessionID = currentSessionID();
 		if (!sessionID) {
-			api.ui.toast({ variant: "warning", title: "CLM", message: "Open a session first." });
+			toast("Open a session first.", "warning");
 			return;
 		}
-		if (active && active.sessionID === sessionID && api.route.current.name === PANEL_ROUTE) {
+		const route = ctx.ui.router.current();
+		if (active && !active.controller.disposed && active.sessionID === sessionID && route.type === "plugin" && route.name === PANEL_ROUTE) {
 			active.controller.setPage(page);
 			return;
 		}
-		api.route.navigate(PANEL_ROUTE, { sessionID, page });
+		ctx.ui.router.navigate({ type: "plugin", name: PANEL_ROUTE, data: { sessionID, page } });
 	};
 
-	api.route.register([{
+	const disposeRoute = ctx.ui.router.register({
 		name: PANEL_ROUTE,
-		render: ({ params }) => {
-			const sessionID = typeof params?.sessionID === "string" ? params.sessionID : "";
-			const page = typeof params?.page === "string" && PAGES.has(params.page as Page) ? (params.page as Page) : "overview";
+		render: ({ data }) => {
+			const sessionID = typeof data?.sessionID === "string" ? data.sessionID : "";
+			const page = typeof data?.page === "string" && PAGES.has(data.page as Page) ? (data.page as Page) : "overview";
 			active?.controller.dispose();
-			const controller = createPanel(api, {
+			const controller = createPanel({
+				...host,
+				pushMode: (mode) => ctx.keymap.mode.push(mode),
+				prompt: (options) => ctx.ui.dialog.prompt(options),
+			}, {
 				page,
 				// The footer of this session takes the panel's model instead of reading the files again.
 				load: () => loadModel(sessionID).then(
@@ -232,10 +238,9 @@ export const tui: TuiPlugin = async (api, tuiOptions) => {
 					try {
 						if (setting === RESET_ROW) {
 							if (value === RESET_NOW) await resetSessionSettings(sessionID);
-							refreshFooter(sessionID);
-							return undefined;
+						} else {
+							await applySetting(sessionID, setting, value);
 						}
-						await applySetting(sessionID, setting, value);
 						refreshFooter(sessionID);
 						return undefined;
 					} catch (error) {
@@ -247,31 +252,14 @@ export const tui: TuiPlugin = async (api, tuiOptions) => {
 				},
 				onClose: () => {
 					if (active?.controller === controller) active = undefined;
-					if (sessionID) api.route.navigate("session", { sessionID });
-					else api.route.navigate("home");
+					ctx.ui.router.navigate(sessionID ? { type: "session", sessionID } : { type: "home" });
 				},
 			});
 			active = { controller, sessionID };
-			// A raw renderable is accepted by the host's Solid insert (verified with 1.18.34).
-			return controller.renderable as unknown as ReturnType<Parameters<TuiPluginApi["route"]["register"]>[0][number]["render"]>;
+			// A raw renderable is accepted by the host's Solid insert.
+			return controller.renderable as never;
 		},
-	}]);
-
-	const disposeLayer = api.keymap.registerLayer({
-		commands: [{
-			name: OPEN_COMMAND,
-			title: "CLM panel",
-			desc: "Context size, input, edits and settings of CLM",
-			namespace: "palette",
-			slashName: "clm",
-			run() {
-				open("overview");
-			},
-		}],
 	});
-
-	const toast = (message: string, variant: "info" | "warning" = "info") =>
-		api.ui.toast({ variant, title: "CLM", message });
 
 	/** After a change: refresh an open panel so it shows the new value. */
 	const refreshPanel = (sessionID: string) => {
@@ -279,7 +267,7 @@ export const tui: TuiPlugin = async (api, tuiOptions) => {
 		refreshFooter(sessionID);
 	};
 
-	/** Every `/clm …` line the intercept consumes (`/clm reset` goes to the server over the channel). */
+	/** Every typed `/clm …` line, run here with no model turn (`/clm reset` goes to the server over the channel). */
 	const handle = async (command: ClmCommand): Promise<void> => {
 		if (command.kind === "open") {
 			open(command.page);
@@ -311,60 +299,74 @@ export const tui: TuiPlugin = async (api, tuiOptions) => {
 			}
 			case "config-set":
 				try {
-					const result = await applySetting(sessionID, command.setting, command.value);
-					if (!result.viaServer) toast(`CLM ${result.text}.`);
+					toast(`CLM ${await applySetting(sessionID, command.setting, command.value)}.`);
 				} catch (error) {
 					toast(describe(error), "warning");
 				}
 				refreshPanel(sessionID);
 				return;
-			case "config-reset": {
-				if (!(await resetSessionSettings(sessionID)).viaServer) toast("CLM settings reset to the defaults.");
+			case "config-reset":
+				await resetSessionSettings(sessionID);
+				toast("CLM settings reset to the defaults.");
 				refreshPanel(sessionID);
 				return;
-			}
-			case "enable": {
+			case "enable":
 				// The same override as the server's `/clm on|off` and `/clm config editing`.
-				const result = await applySetting(sessionID, "editing", command.enabled ? "on" : "off");
-				if (!result.viaServer) toast(`CLM ${command.enabled ? "on" : "off"} for this session`);
+				await applySetting(sessionID, "editing", command.enabled ? "on" : "off");
+				toast(`CLM ${command.enabled ? "on" : "off"} for this session`);
 				refreshPanel(sessionID);
 				return;
-			}
 			case "server":
-				// `/clm reset`: the server owns state.json; it drops the revision and toasts.
-				await resetSession({
-					sessionID,
-					ask,
-					command: (parameters) => api.client.session.command(parameters),
-					toast,
-				});
+				// `/clm reset`: the server owns state.json; it drops the revision.
+				if (await resetSession({ sessionID, ask, command: (input) => ctx.client.session.command(input), toast }) === "channel") toast("CLM revision dropped");
 				refreshPanel(sessionID);
 				return;
 		}
 	};
 
-	const disposeIntercept = api.keymap.intercept("key", (context) => {
-		// Tab on a `/clm …` line completes it inline (OpenCode has no argument completion).
-		if (interceptTab(context as never, {
-			focused: () => api.renderer.currentFocusedRenderable as never,
-			owned,
-			show: (items) => toast(items.map((item) => `/clm ${item}`).join(" · ")),
-		})) return;
-		interceptEnter(context as never, {
-			focused: () => api.renderer.currentFocusedRenderable as never,
-			owned,
-			handle,
-			serverChannel: () => true,
-			report: (message) => toast(message, "warning"),
-		});
-	}, { priority: 100 });
+	/** Runs a typed `/clm` line; reports a failure as a toast. */
+	const run = (input: string | undefined) => {
+		const command = parseClmCommand(`/${STATUS_COMMAND} ${input ?? ""}`) ?? { kind: "open", page: "overview" };
+		void handle(command).catch((error: unknown) => toast(`CLM: ${describe(error)}`, "warning"));
+	};
 
-	// ---- footer: `clm 12k / 32k · r2` right of the session prompt (pi's status line) -----
+	ctx.keymap.layer(() => ({
+		enabled: owned,
+		commands: [
+			{
+				id: OPEN_COMMAND,
+				title: "CLM panel",
+				description: "Context size, input, edits and settings of CLM",
+				group: "CLM",
+				palette: true,
+				// The TUI's `/clm` takes the typed line before the server's `/clm` command.
+				slash: { name: STATUS_COMMAND, arguments: true },
+				run,
+			},
+			{
+				id: TAB_COMMAND,
+				title: "CLM: complete /clm",
+				bind: "tab",
+				// Tab on a `/clm …` line completes it inline; anywhere else the host's Tab runs.
+				run: () => {
+					const completion = interceptTab({ event: { name: "tab" }, consume: () => undefined }, {
+						focused: () => ctx.renderer.currentFocusedRenderable as never,
+						owned,
+						show: (items) => toast(items.map((item) => `/clm ${item}`).join(" · ")),
+					});
+					if (!completion) return false;
+				},
+			},
+		],
+	}));
+
+	ctx.keymap.layer(() => panelLayer((key: Key) => active?.controller.dispatch(key), () => active !== undefined && !active.controller.disposed));
+
+	// ---- footer: `clm 12k / 32k · r2` in the prompt footer (pi's status line) -------------
 	/**
-	 * One footer per session, reused while it is alive: the host's Solid slot calls the
-	 * renderer again whenever its props change, and returning the same renderable keeps it
-	 * from piling up new ones. Leaving the session view destroys it; the next render makes a
-	 * new one.
+	 * One footer per session, reused while it is alive: the host's slot calls the renderer
+	 * again whenever its input changes, and returning the same renderable keeps it from piling
+	 * up new ones. Leaving the session view destroys it; the next render makes a new one.
 	 */
 	const footers = new Map<string, ReturnType<typeof createFooter>>();
 	const footerTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -389,21 +391,18 @@ export const tui: TuiPlugin = async (api, tuiOptions) => {
 			);
 		}, RELOAD_DEBOUNCE_MS));
 	};
-	api.slots.register({
-		order: 50,
-		slots: {
-			session_prompt_right(_context, props) {
-				const sessionID = (props as { session_id?: unknown }).session_id;
-				if (typeof sessionID !== "string" || !settings().enabled) return null as never;
-				let footer = liveFooter(sessionID);
-				if (!footer) {
-					footer = createFooter(api, `opencode-clm-footer-${sessionID}`);
-					footers.set(sessionID, footer);
-				}
-				refreshFooter(sessionID);
-				// A raw renderable, as the panel route returns (accepted by the host's Solid insert).
-				return footer.renderable as never;
-			},
+	const disposeSlot = ctx.ui.slot({
+		append: "prompt.footer.status",
+		render: (input) => {
+			const sessionID = input.sessionID;
+			if (typeof sessionID !== "string" || !settings().enabled) return null as never;
+			let footer = liveFooter(sessionID);
+			if (!footer) {
+				footer = createFooter(host, `opencode-clm-footer-${sessionID}`);
+				footers.set(sessionID, footer);
+			}
+			refreshFooter(sessionID);
+			return footer.renderable as never;
 		},
 	});
 
@@ -413,15 +412,11 @@ export const tui: TuiPlugin = async (api, tuiOptions) => {
 		clearTimeout(reloadTimer);
 		reloadTimer = setTimeout(() => void active?.controller.reload(), RELOAD_DEBOUNCE_MS);
 	};
-	const offIdle = api.event.on("session.idle", (event) => scheduleReload((event.properties as { sessionID?: unknown }).sessionID));
-	// Sizes change when a reply completes; streaming updates in between are skipped.
-	const offMessage = api.event.on("message.updated", (event) => {
-		const info = (event.properties as { info?: { sessionID?: unknown; role?: unknown; time?: { completed?: unknown } } }).info;
-		if (info?.role === "assistant" && info.time?.completed === undefined) return;
-		scheduleReload(info?.sessionID);
-	});
+	// Sizes change when a step ends; streaming updates in between are skipped.
+	const offIdle = ctx.data.on("session.idle", (event) => scheduleReload(eventSession(event)));
+	const offStep = ctx.data.on("session.step.ended", (event) => scheduleReload(eventSession(event)));
 
-	api.lifecycle.onDispose(() => {
+	return () => {
 		clearTimeout(reloadTimer);
 		for (const timer of footerTimers.values()) clearTimeout(timer);
 		for (const footer of footers.values()) if (!footer.renderable.isDestroyed) footer.renderable.destroy();
@@ -429,12 +424,11 @@ export const tui: TuiPlugin = async (api, tuiOptions) => {
 		active?.controller.dispose();
 		active = undefined;
 		offIdle();
-		offMessage();
-		channel.dispose();
-		disposeIntercept();
-		disposeLayer();
-	});
-};
+		offStep();
+		disposeSlot();
+		disposeRoute();
+	};
+}
 
 /** A model that shows the read error on the overview instead of a broken panel. */
 function errorModel(sessionID: string, error: unknown): PanelModel {
