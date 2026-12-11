@@ -63,8 +63,8 @@
   },
   "devDependencies": {
     "@opencode/plugin": "2.5.0",
-    "@opentui/core": "0.9.13",
-    "@types/bun": "1.4.4",
+    "@opentui/core": "0.9.17",
+    "@types/bun": "1.4.5",
     "@xterm/headless": "6.0.0",
     "typescript": "7.0.2"
   }
