@@ -37,7 +37,7 @@ describe.skipIf(!ENABLED)("opencode-clm status surfaces in the TUI", () => {
 			expect(await tui.waitFor(/› CLM editing/)).toBe(true);
 			const screen = tui.screen();
 			expect(screen).toMatch(/Estimate (×\d\.\d\d, calibrated from \d+ provider count|not calibrated yet)/);
-			expect(screen).toMatch(/Guard withholds the oldest tool results above 15(\.\d)?k/);
+			expect(screen).toMatch(/Compact at OpenCode's threshold/);
 			expect(screen).toContain("Reset to defaults");
 			expect(screen).toContain("nothing changed");
 

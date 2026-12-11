@@ -90,7 +90,7 @@ export interface BudgetView {
 	/** Budget before any raise. */
 	configured?: number;
 	reserve?: number;
-	/** Overflow-guard limit (budget − reserve), from snapshot.json. */
+	/** Fit-gate limit (budget − reserve), from snapshot.json. */
 	limit?: number;
 	/** Where the budget came from (`config`, `model-window`, `window-fraction`, `fallback`). */
 	source?: string;
@@ -140,6 +140,7 @@ export interface PanelModel {
 export interface LatestUsage {
 	/** input + cache read + cache write of the assistant message (no output), as clm.ts measures. */
 	tokens: number;
+	outputTokens?: number;
 	/**
 	 * When the reply finished (ms or ISO); undefined while it streams. OpenCode creates the
 	 * assistant message before the request, so completion (not creation) tells whether the
@@ -221,6 +222,7 @@ export function buildTimeline(events: readonly ClmEvent[], latest?: LatestUsage)
 		.map((event, position) => ({ event, position }))
 		.filter(({ event }) => eventName(event) === "request");
 	const observedAfter = new Map<number, number>();
+	const observedOutputAfter = new Map<number, number>();
 	requests.forEach(({ event, position }, index) => {
 		const next = requests[index + 1];
 		const observed = next ? num(next.event.observedPrevious) : undefined;
@@ -235,6 +237,8 @@ export function buildTimeline(events: readonly ClmEvent[], latest?: LatestUsage)
 			return;
 		}
 		observedAfter.set(position, observed);
+		const output = num(next!.event.observedOutput);
+		if (output !== undefined) observedOutputAfter.set(position, output);
 	});
 	const lastRequest = requests.filter(({ event }) => event.compaction !== true).at(-1);
 	const lastAt = timeOf(str(lastRequest?.event.at));
@@ -243,6 +247,7 @@ export function buildTimeline(events: readonly ClmEvent[], latest?: LatestUsage)
 			(lastAt === undefined || latestCompleted >= lastAt)
 		? latest.tokens
 		: undefined;
+	const latestOutputTokens = latestTokens !== undefined ? latest?.outputTokens : undefined;
 	let users = 0;
 
 	events.forEach((event, position) => {
@@ -254,11 +259,14 @@ export function buildTimeline(events: readonly ClmEvent[], latest?: LatestUsage)
 			if (tokens === undefined && position === lastRequest?.position) tokens = latestTokens;
 			const measured = tokens !== undefined;
 			const estimated = num(event.estimated);
+			const outputTokens = observedOutputAfter.get(position) ??
+				(position === lastRequest?.position ? latestOutputTokens : undefined);
 			points.push({
 				request: points.length + 1,
 				...(at ? { at } : {}),
 				tokens: tokens ?? Math.max(0, estimated ?? 0),
 				measured,
+				...(outputTokens !== undefined ? { outputTokens } : {}),
 				...(measured && estimated !== undefined && estimated > 0 ? { estimated } : {}),
 				revision: count(event.revision) ?? 0,
 			});

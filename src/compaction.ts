@@ -33,3 +33,50 @@ export function sizeTrailer(estimated: number, resultTokens: number, budget: num
 	const format = (value: number) => value.toLocaleString("en-US");
 	return `\n[context: ~${format(estimated + resultTokens)} of ${format(budget)} tokens after this result]`;
 }
+
+/** Room the compaction turn needs above the context it carries: the prompt and the model's reply. */
+export const AUTO_COMPACT_HEADROOM = 4096;
+
+/**
+ * OpenCode 2's automatic-compaction threshold with no `compaction.buffer` set: window −
+ * max(15%, 16k), the 16k only for windows of 32k or more; the window is min(input, context)
+ * (opencode 2.2.6 session compaction, read from its bundled JS).
+ */
+export function nativeCompactionThreshold(limits: { context?: number; input?: number }): number | undefined {
+	const window = nativeWindow(limits);
+	if (!window || window <= 0) return undefined;
+	return window - Math.max(Math.floor(window * 0.15), window >= 32_000 ? 16_000 : 0);
+}
+
+/** The window OpenCode 2 compacts against: min(input, context) when both are set. */
+export function nativeWindow(limits: { context?: number; input?: number }): number | undefined {
+	return limits.input && limits.context ? Math.min(limits.input, limits.context) : limits.input || limits.context;
+}
+
+/** Provider-reported size of a reply's request plus the reply, as OpenCode 2 measures it. */
+export function reportedTokens(tokens: { input?: number; output?: number; reasoning?: number; cache?: { read?: number; write?: number } }): number {
+	return (tokens.input ?? 0) + (tokens.cache?.read ?? 0) + (tokens.cache?.write ?? 0) + (tokens.output ?? 0) + (tokens.reasoning ?? 0);
+}
+
+/**
+ * Per-session request sizes. OpenCode 2 decides to compact before the context hook runs, from
+ * the last reply's usage plus what came after it, so CLM must prompt one step early: it adds
+ * the largest growth seen between two requests (at least the headroom, at most half the
+ * threshold) to the current size.
+ */
+export class RequestGrowth {
+	private readonly sessions = new Map<string, { last: number; growth: number }>();
+
+	/** Records this request's size and returns the margin to keep below the threshold. */
+	observe(sessionID: string, size: number, threshold: number): number {
+		const previous = this.sessions.get(sessionID);
+		const growth = Math.max(previous?.growth ?? 0, previous ? size - previous.last : 0);
+		this.sessions.set(sessionID, { last: size, growth });
+		return Math.max(AUTO_COMPACT_HEADROOM, Math.min(growth, Math.floor(threshold / 2)));
+	}
+
+	/** Forgets a session's growth once its context shrank (a compaction or an accepted edit). */
+	reset(sessionID: string): void {
+		this.sessions.delete(sessionID);
+	}
+}

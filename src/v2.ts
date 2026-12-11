@@ -16,10 +16,9 @@
  * - Events come from `event.subscribe`: `session.step.ended` carries the provider's token
  *   count, `session.compaction.ended` marks a compaction.
  *
- * The `compaction` setting: OpenCode 2's compaction settings are internal, so `auto` (pi-clm's
- * and the paper's default) is had by keeping the budget under OpenCode's threshold (`prepare`)
- * instead of by switching OpenCode's compaction off per request; `on` leaves the threshold in
- * play; `off` cannot be done by a plugin and is logged. Server plugins have no toasts: problems
+ * The `compaction` setting: OpenCode 2's settings are internal, so `auto` prompts for a CLM
+ * edit near the native threshold; `on` leaves native compaction as fallback without that
+ * prompt; `off` cannot be done by a plugin and is logged. Server plugins have no toasts: problems
  * and OpenCode's compactions go to `<mirrorDir>/plugin.log`, compactions also to `/clm status`.
  * The TUI panel (tui.ts) reads and changes settings through the RPC channel registered below.
  */
@@ -30,13 +29,14 @@ import { z } from "zod";
 
 import { ClmSession, pinnedCount } from "./clm.ts";
 import { COMPACT_COMMAND, STATUS_COMMAND } from "./commands.ts";
-import { oneToolText, ToolCallCounter } from "./compaction.ts";
+import { AUTO_COMPACT_HEADROOM, nativeCompactionThreshold, nativeWindow, oneToolText, reportedTokens, RequestGrowth, ToolCallCounter } from "./compaction.ts";
+import { buildCompactPrompt, loadCompactPrompt } from "./compact.ts";
 import { annotateArgs, ANNOTATE_DESCRIPTION, ANNOTATE_TOOL, continuityTools, recallArgs, RECALL_DESCRIPTION, RECALL_TOOL } from "./continuity.ts";
 import { CHANNEL, type ChannelReply } from "./channel.ts";
 import { channelHandler } from "./channel-server.ts";
 import { checkSessionID, createHost, describe, type SessionRecord, type ToastVariant } from "./host.ts";
 import { flatten } from "./opencode.ts";
-import { fromV2, messageTimes, toV2, type V2Message, type V2Tokens } from "./opencode-v2.ts";
+import { fromV2, messageTimes, openCodeEstimate, toV2, type V2Message, type V2Tokens } from "./opencode-v2.ts";
 import { systemGuidance } from "./presentation.ts";
 import { resolveSettings, SKILLS_DIR } from "./settings.ts";
 import { loadSteeringDocument, steeringPromptSection, type SteeringDocument } from "./steering.ts";
@@ -189,9 +189,29 @@ export async function setup(ctx: V2Context): Promise<(() => void) | void> {
 	const host = createHost({ settings, steering, directory, toast, log, record, updateMetadata });
 
 	/** Provider-reported tokens of the session's last assistant message (`session.step.ended`). */
-	const usage = new Map<string, { id: string; tokens: V2Tokens }>();
+	const usage = new Map<string, { id: string; tokens: V2Tokens; providerID?: string }>();
+	/** Provider of each session's step in progress (`session.step.started`). */
+	const stepProvider = new Map<string, { id: string; providerID: string }>();
 	/** Whether the session's last request held a message after the pinned task (`idleEstimate`'s empty check). */
 	const compactable = new Map<string, boolean>();
+	const autoCompact = new Map<string, { revision: number; requests: number }>();
+	const requestGrowth = new RequestGrowth();
+	/** Revision each session's last request was sent with. */
+	const sentRevision = new Map<string, number>();
+	const automaticCompactPrompt = (clm: ClmSession, current: number, window: number, threshold: number): string | undefined => {
+		try {
+			const prompt = buildCompactPrompt(loadCompactPrompt(clm.settings.compactPromptPath), {
+				mirror: clm.mirrorPath, current, budget: clm.resolvedBudget()?.budget,
+				instructions:
+					`opencode-clm sent this automatically: the context is near the model's window, where OpenCode compacts (above ${threshold.toLocaleString("en-US")} tokens). ` +
+					"If the context stays above that, OpenCode's own summary will replace the older history.",
+			});
+			return current + clm.textTokens(prompt) + AUTO_COMPACT_HEADROOM <= window ? prompt : undefined;
+		} catch (error) {
+			log("warn", `automatic compaction prompt unavailable: ${describe(error)}`);
+			return undefined;
+		}
+	};
 	const openFailures = new Set<string>();
 	const toolCalls = new ToolCallCounter();
 
@@ -214,16 +234,7 @@ export async function setup(ctx: V2Context): Promise<(() => void) | void> {
 		const list = await ctx.model.list().catch(() => undefined);
 		const limit = list?.data?.find((model) => model.providerID === event.model.providerID && model.id === event.model.id)?.limit;
 		if (limit?.context) {
-			// pi-clm's `compaction: auto` (the paper's default): OpenCode's threshold compaction must
-			// not fire while the guard keeps the context within budget. OpenCode 2 compacts once its
-			// measure of the sent context reaches window − reserve (session/compaction.ts
-			// `calculateCeiling`, no `compaction.buffer` set), so the core gets that reserve as its
-			// output share: a `window` budget, and the guard, then end below the threshold. Recovery
-			// from a provider overflow stays OpenCode's. `on` leaves OpenCode's threshold in play.
-			const window = limit.input || limit.context;
-			const reserve = Math.max(Math.floor(window * 0.15), window >= 32_000 ? 16_000 : 0);
-			const output = clm.settings.compaction === "on" ? limit.output : Math.max(limit.output ?? 0, limit.context - window + reserve);
-			clm.limits = { context: limit.context, output: output || undefined, ...(limit.input ? { input: limit.input } : {}) };
+			clm.limits = { context: limit.context, output: limit.output || undefined, ...(limit.input ? { input: limit.input } : {}) };
 			clm.limitsKnown = true;
 		}
 		let toolSize = 0;
@@ -256,19 +267,43 @@ export async function setup(ctx: V2Context): Promise<(() => void) | void> {
 	};
 
 	/** The core's transform over the event's messages, written back in place. */
-	const transform = async (clm: ClmSession, event: ContextEvent) => {
+	const transform = async (clm: ClmSession, event: ContextEvent, autoPrompt?: string) => {
+		const sourceRevision = clm.state.revision;
 		const observed = usage.get(event.sessionID);
 		await forkTimes(clm, event.sessionID);
 		const view = fromV2(event.messages, event.sessionID, (id) => (observed?.id === id ? observed.tokens : undefined));
 		compactable.set(event.sessionID, flatten(view.messages.slice(pinnedCount(view.messages))).length > 0);
 		const result = await clm.transform(view.messages);
 		event.messages.splice(0, event.messages.length, ...toV2(view, result.messages));
+		if (autoPrompt && clm.state.revision === sourceRevision) {
+			event.messages.push({ role: "user", content: [{ type: "text", text: autoPrompt }] });
+		} else if (autoPrompt) {
+			autoCompact.delete(event.sessionID);
+		}
 		if (clm.annotationsImported) {
 			clm.annotationsImported = false;
 			await host.persistAnnotationsOf(event.sessionID);
 		}
 		if (result.alert) log("warn", result.alert);
 		for (const error of result.errors ?? []) log("error", `${event.sessionID}: ${error}`);
+	};
+
+	/**
+	 * Size of the request about to go out: CLM's estimate of what it sends, or OpenCode's own
+	 * measure if larger (the last reply's reported usage plus OpenCode's estimate of the messages
+	 * after it). After an edit accepted since that reply, or a reply from another provider, only
+	 * the estimate (as upstream's `piRuleSize`).
+	 */
+	const requestSize = (clm: ClmSession, event: ContextEvent): number => {
+		const estimate = clm.requestEstimate(fromV2(event.messages, event.sessionID).messages);
+		const observed = usage.get(event.sessionID);
+		if (!observed || (observed.providerID !== undefined && observed.providerID !== event.model.providerID)) return estimate;
+		const sent = sentRevision.get(event.sessionID);
+		if (sent !== undefined && sent !== clm.state.revision) return estimate;
+		// Everything after the measured reply counts, its own tool results included.
+		const index = event.messages.findIndex((message) => message.id === observed.id);
+		if (index < 0) return estimate;
+		return Math.max(estimate, reportedTokens(observed.tokens) + openCodeEstimate(event.messages.slice(index + 1)));
 	};
 
 	const holdsPrompt = (messages: readonly V2Message[], prompt: string) =>
@@ -292,7 +327,33 @@ export async function setup(ctx: V2Context): Promise<(() => void) | void> {
 				}
 			}
 			await prepare(clm, event);
-			await transform(clm, event);
+			let autoPrompt: string | undefined;
+			const state = autoCompact.get(sessionID);
+			if (state && state.revision !== clm.state.revision) autoCompact.delete(sessionID);
+			// An accepted edit shrank the context: a growth seen before it no longer predicts the next step.
+			const sent = sentRevision.get(sessionID);
+			if (sent !== undefined && sent !== clm.state.revision) requestGrowth.reset(sessionID);
+			const window = nativeWindow(clm.limits);
+			const threshold = nativeCompactionThreshold(clm.limits);
+			if (clm.settings.compaction === "auto" && clm.enabled && !clm.noticesOnly && clm.mirrorUnavailable === undefined && window && threshold !== undefined) {
+				const size = requestSize(clm, event);
+				// Every request counts toward the growth, the pinned task alone included.
+				const margin = requestGrowth.observe(sessionID, size, threshold);
+				const compactable = clm.idleEstimate(fromV2(event.messages, sessionID).messages) !== undefined;
+				const pending = compactable ? autoCompact.get(sessionID) : undefined;
+				const near = size + margin >= threshold;
+				// A native compaction can shrink the context without a new revision: stop prompting.
+				if (pending && !near) autoCompact.delete(sessionID);
+				if (pending && near && pending.revision === clm.state.revision && pending.requests < 4) {
+					autoPrompt = automaticCompactPrompt(clm, size, window, threshold);
+					if (autoPrompt) pending.requests++;
+				} else if (compactable && !pending && near) {
+					autoPrompt = automaticCompactPrompt(clm, size, window, threshold);
+					if (autoPrompt) autoCompact.set(sessionID, { revision: clm.state.revision, requests: 1 });
+				}
+			}
+			await transform(clm, event, autoPrompt);
+			sentRevision.set(sessionID, clm.state.revision);
 		} catch (error) {
 			// Fail open: the request goes out with the raw history.
 			await clm.log({ event: "error", message: describe(error), stack: error instanceof Error ? error.stack : undefined });
@@ -455,9 +516,21 @@ export async function setup(ctx: V2Context): Promise<(() => void) | void> {
 				const data = event?.data ?? {};
 				const sessionID = typeof data.sessionID === "string" ? data.sessionID : undefined;
 				switch (event?.type) {
-					case "session.step.ended":
-						if (sessionID && typeof data.assistantMessageID === "string" && data.tokens) usage.set(sessionID, { id: data.assistantMessageID, tokens: data.tokens });
+					case "session.step.started":
+						if (sessionID && typeof data.assistantMessageID === "string" && typeof data.model?.providerID === "string") {
+							stepProvider.set(sessionID, { id: data.assistantMessageID, providerID: data.model.providerID });
+						}
 						break;
+					case "session.step.ended": {
+						// OpenCode's measured reply: no error, and a request size above zero.
+						if (!sessionID || typeof data.assistantMessageID !== "string" || !data.tokens || data.finish === "error") break;
+						const tokens = data.tokens as V2Tokens;
+						if ((tokens.input ?? 0) + (tokens.cache?.read ?? 0) + (tokens.cache?.write ?? 0) <= 0) break;
+						const step = stepProvider.get(sessionID);
+						const providerID = step?.id === data.assistantMessageID ? step.providerID : undefined;
+						usage.set(sessionID, { id: data.assistantMessageID, tokens, ...(providerID ? { providerID } : {}) });
+						break;
+					}
 					case "session.compaction.started":
 						if (sessionID) compactionReasons.set(sessionID, data.reason === "manual" ? "manual" : "auto");
 						break;
@@ -465,6 +538,8 @@ export async function setup(ctx: V2Context): Promise<(() => void) | void> {
 						if (!sessionID) break;
 						const reason = compactionReasons.get(sessionID) ?? "auto";
 						compactionReasons.delete(sessionID);
+						autoCompact.delete(sessionID);
+						requestGrowth.reset(sessionID);
 						log("info", `OpenCode compacted session ${sessionID} (${reason === "auto" ? "automatic" : "/compact"})`);
 						const clm = await host.opened(sessionID);
 						if (!clm) break;

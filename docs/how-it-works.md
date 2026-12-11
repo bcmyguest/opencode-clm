@@ -47,24 +47,16 @@ after `/clm config mode edit`.
 
 ## What runs without the model
 
-Two things run on their own, because a single turn with many parallel tool calls can
-outrun any reminder:
-
-- **Overflow guard** — if the estimated request exceeds budget − reserve (by default half
-  of the model window minus its output limit, less 2,048 tokens; OpenCode's system prompt
-  and tool schemas included), the oldest tool results after the last accepted edit are
-  swapped for one-line notes pointing at files in `withheld/` with the full text. No tool
-  runs again.
-- **Calibration** — the size estimate (chars/4) is corrected against the provider's own
-  count of each request, so dense content (code, random strings) does not slip past the
-  budget. The factor never drops below 1.
+Calibration corrects the size estimate (chars/4) against the provider's count of each
+request, so dense content does not slip past the budget. The factor never drops below 1.
 
 An optional observation cap (off by default) also trims each tool result in the sent
 context to a set number of characters.
 
-OpenCode's compaction summarizes the raw history with a separate model call; the
-`compaction` setting's default, `auto`, keeps requests below OpenCode's threshold, so it
-compacts only after a provider overflow (set `"compaction": { "auto": false }` in
+OpenCode's compaction summarizes the raw history with a separate model call. With the
+`compaction` setting's default, `auto`, CLM injects its mirror-edit prompt when the request plus
+the largest growth seen between two requests (at least 4,096 tokens, capped at half the threshold) reaches OpenCode's threshold, and repeats for up to four requests; native compaction remains the
+fallback (set `"compaction": { "auto": false }` in
 opencode.json to turn it off). If OpenCode compacts, opencode-clm hands it the edited context, asks the summary to
 carry pinned and continuity annotations verbatim, and rebases its revisions on the summary.
 `/clm-compact [instructions]` instead asks the model to compact by editing its mirror, with
@@ -112,6 +104,5 @@ history.
 ## Further reading
 
 [architecture.md](architecture.md) describes the system as implemented: the request
-lifecycle, the mirror format, validation, persistence and compaction, the budget, the
-overflow guard, settings, the `/clm` pages, storage, the module map, and the design notes and
+lifecycle, the mirror format, validation, persistence and compaction, the budget, settings, the `/clm` pages, storage, the module map, and the design notes and
 known limitations.

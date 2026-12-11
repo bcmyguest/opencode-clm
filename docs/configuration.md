@@ -1,9 +1,8 @@
 # Configuration
 
 Everything is optional; with no configuration, the budget is 50% of the model window minus
-its output limit (32,000 tokens while the window is unknown), so CLM steps in only once the
-context is large. The edit gate is `fit`, and the overflow guard and the reminders (at 25,
-50 and 75% and at budget − reserve) are on.
+its output limit (32,000 tokens while the window is unknown). The edit gate is `fit`, and
+reminders (at 25, 50 and 75% and at budget − reserve) are on. Tool results are not withheld.
 
 Plugin options in `opencode.json` set the defaults for every session; an environment
 variable applies where the option is absent. `/clm config` prints them and
@@ -26,16 +25,15 @@ Values keep their case (paths), names do not. Relative paths resolve against the
 | setting          | what it controls                                                                                         | `/clm config` values                                          | default     |
 |------------------|----------------------------------------------------------------------------------------------------------|---------------------------------------------------------------|-------------|
 | `editing`        | whether the session renders the mirror and applies the model's edits; same as `/clm on` and `/clm off`   | `on`, `off`                                                   | `on`        |
-| `budget`         | token budget the reminders, the edit gate and the overflow guard measure against, system prompt and tool schemas included | `50%` (1–100% of the model window), `32k`, `1.5m`, `32000`, or `window` | `50%`       |
-| `reserve`        | generation headroom kept below the budget; the last reminder and the guard act at budget − reserve       | `2048`, `2k`                                                  | `2048`      |
+| `budget`         | token budget the reminders and edit gate measure against, system prompt and tool schemas included | `50%` (1–100% of the model window), `32k`, `1.5m`, `32000`, or `window` | `50%`       |
+| `reserve`        | generation headroom kept below the budget; the last reminder acts at budget − reserve       | `2048`, `2k`                                                  | `2048`      |
 | `reminders`      | budget fractions at which a `[CLM BUDGET]` note reaches the model; `off` also drops the budget − reserve one | `25/50/75%`, `50/75/90%`, `75/90%`, `90%`, `off`           | `25/50/75%` |
 | `reminder-cooldown` | after an accepted edit, percentage reminders wait until the context grows by this share of the budget (see Notes); alias `cooldown` | `10%`, `0.1`, `25%`, `off` | `10%` |
 | `gate`           | edits that grow the context: `fit` accepts them within budget − reserve, `shrink` never, `none` without a check | `fit`, `shrink`, `none`                                  | `fit`       |
-| `guard`          | overflow guard: above budget − reserve, withhold the oldest tool results                                 | `on`, `off`                                                   | `on`        |
-| `compaction`     | OpenCode's automatic compaction: `auto` keeps requests below its threshold; `on` leaves the threshold in play; `off` has no effect (see Notes) | `auto`, `off`, `on`                                       | `auto`      |
+| `compaction`     | `auto` prompts for a mirror edit near OpenCode's threshold; `on` leaves native compaction as fallback without the prompt; `off` has no effect (see Notes) | `auto`, `off`, `on`                                       | `auto`      |
 | `cap`            | max characters kept per tool result (head + tail), at least 200                                          | `10k`, `10000`, `10k:0.5` (head fraction), `off`              | off         |
 | `steering`       | markdown file with your context-management strategy, appended to the system prompt                      | `house` (the bundled `steering/house-brief.md`), a path, `none` | none      |
-| `mode`           | `edit`: the model edits its context through the mirror; `notices-only`: budget notices and the guard without a mirror or edits (see Notes) | `edit`, `notices-only` (alias `notices`) | `edit` |
+| `mode`           | `edit`: the model edits its context through the mirror; `notices-only`: budget notices without a mirror or edits (see Notes) | `edit`, `notices-only` (alias `notices`) | `edit` |
 | `one-tool`       | run only the first tool call of each model response; later ones fail with a note to repeat them          | `on`, `off`                                                   | `off`       |
 | `trailer`        | end each successful tool result with `[context: ~N of B tokens after this result]`                      | `on`, `off`                                                   | `off`       |
 | `compact-prompt` | markdown template `/clm-compact` sends instead of the built-in prompt                                    | a path, `default`                                             | built in    |
@@ -56,7 +54,6 @@ plugin from loading, with a message naming the setting. Flags accept `true`/`fal
 | `remindAt`       | `CLM_REMIND_AT`       | fractions or percentages separated by commas, spaces or `/`, e.g. `0.25,0.5,0.75` or `25/50/75%`; `off` or `none` for no reminders | `reminders` |
 | `reminderCooldown` | `CLM_REMINDER_COOLDOWN` | a share of the budget between 0 and 1, as a percentage or fraction, e.g. `10%` or `0.1` (default `10%`); `off`, `none` or `0` for no cooldown | `reminder-cooldown` |
 | `gate`           | `CLM_EDIT_GATE`       | `fit`, `shrink` or `none`                                                                            | `gate`           |
-| `guard`          | `CLM_OVERFLOW`        | `withhold`, `on` or `true`; `off` or `false`                                                         | `guard`          |
 | `compaction`     | `CLM_NATIVE_COMPACTION` | `auto`, `off` or `on`                                                                              | `compaction`     |
 | `oneTool`        | `CLM_ONE_TOOL_PER_TURN` | a flag (default off)                                                                               | `one-tool`       |
 | `trailer`        | `CLM_SIZE_TRAILER`    | a flag (default off)                                                                                 | `trailer`        |
@@ -78,7 +75,7 @@ plugin from loading, with a message naming the setting. Flags accept `true`/`fal
   share of the model window minus its output limit, and 32,000 tokens while the model
   window is unknown (`window` then has no budget until the window is known). The model's
   limits reach the plugin one request late, so the first request after a restart reads the
-  fallback; on that request the overflow guard withholds nothing, the fit gate accepts any
+  fallback; on that request the fit gate accepts any
   size, reminders stay silent and the size trailer is omitted. A model that reports no
   window keeps the 32,000 fallback, which then applies in full. An explicit token budget
   applies from the first request. The model window minus its output limit caps a token
@@ -97,8 +94,7 @@ plugin from loading, with a message naming the setting. Flags accept `true`/`fal
   written, the system prompt carries no protocol section, and no edit is validated or
   applied (a bash command that writes an old mirror gets no receipt). Requests carry the
   raw history. These still run as in `edit`: the budget and its too-small check, the
-  `[CLM BUDGET]` reminders (worded without any invitation to edit), the overflow guard,
-  the observation cap, the size trailer, `one-tool`, the `compaction` setting, the
+  `[CLM BUDGET]` reminders (worded without any invitation to edit), the observation cap, the size trailer, `one-tool`, the `compaction` setting, the
   steering document, and the continuity annotations with `clm_annotate` and `clm_recall`.
   `clm_annotate create` needs a block id from the mirror, so it fails; listing, resolving
   and recalling existing annotations work. `/clm-compact` refuses. A revision accepted
@@ -117,12 +113,11 @@ plugin from loading, with a message naming the setting. Flags accept `true`/`fal
   for strategy. `/clm status` shows the document's name and SHA-256 prefix, so an
   experiment can record which brief was used.
 - **Compaction.** OpenCode 2's compaction settings are internal to it, so a plugin cannot
-  switch compaction on or off. OpenCode compacts once the provider's count of a request
-  reaches the window minus max(15% of the window, 16,000 tokens). Under `auto` (pi-clm's
-  and the paper's default) the session takes that reserve as its output share, so a
-  `window` budget and the overflow guard keep the context below the threshold and only a
-  provider overflow lets OpenCode compact. `on` leaves OpenCode's threshold in play. `off`
-  has no effect and is logged; set `"compaction": { "auto": false }` in opencode.json
+  switch compaction on or off. OpenCode compacts once the last reply's reported usage plus the messages after it reach the window minus max(15%
+  of the window, 16,000 tokens for windows of 32k or more). Under `auto`, CLM injects its mirror-edit prompt when the request
+  plus the largest growth seen between two requests (at least 4,096 tokens, capped at half the threshold) reaches that threshold, and repeats for up to four requests; OpenCode compacts at the threshold
+  if the edit does not reduce context. `on` leaves the native fallback without a CLM prompt.
+  `off` has no effect and is logged; set `"compaction": { "auto": false }` in opencode.json
   instead. Manual `/compact` always works.
 - **Compact prompt.** A template may use `{{mirror}}`, `{{current}}`, `{{budget}}` and
   `{{instructions}}`; unknown placeholders stay as written, and text typed after

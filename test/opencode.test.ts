@@ -131,16 +131,14 @@ describe("unflatten", () => {
 		expect(out[1]).toBe(raw[2]!);
 	});
 
-	test("writes back tool results flagged edited, withheld or capped; the tool call stays", () => {
+	test("writes back tool results flagged edited or capped; the tool call stays", () => {
 		const raw = conversation();
 		const flat = flatten(raw.slice(1));
 		flat[1] = { ...flat[1]!, content: [{ type: "text", text: "edited" }], edited: true };
-		flat[2] = { ...flat[2]!, content: [{ type: "text", text: "held" }], withheld: true };
 		const out = unflatten(flat, context(raw));
 		expect(out[0]).not.toBe(raw[1]!);
 		expect(out[0]!.info).toBe(raw[1]!.info);
 		expect(toolOutput(out[0], "call_1")).toBe("edited");
-		expect(toolOutput(out[0], "call_2")).toBe("held");
 		expect(out[0]!.parts.find((candidate) => candidate.callID === "call_1")!.state.status).toBe("completed");
 		expect(toolOutput(raw[1], "call_1")).toStartWith("big output"); // raw untouched
 		const capped = flatten(raw.slice(1));

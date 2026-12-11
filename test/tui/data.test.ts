@@ -19,7 +19,7 @@ describe("host messages", () => {
 	];
 
 	test("latestUsage skips errors and sizes like observedPrevious (no output)", () => {
-		expect(latestUsage(messages)).toEqual({ tokens: 1110, completedAt: 20 });
+		expect(latestUsage(messages)).toEqual({ tokens: 1110, outputTokens: 50, completedAt: 20 });
 		expect(latestUsage([{ type: "assistant", time: { created: 5 }, tokens: { input: 7 } }])).toEqual({ tokens: 7 });
 		expect(latestUsage([{ role: "assistant", tokens: { input: 7 } }])).toBeUndefined();
 		expect(latestUsage([])).toBeUndefined();
@@ -60,11 +60,11 @@ describe("footer, reset row and status", () => {
 describe("server authority over the settings base", () => {
 	test("snapshot.json's base replaces the TUI's own resolution; mirrorDir stays the TUI's", () => {
 		const own = resolveSettings({ mirrorDir: "/m" }, { CLM_BUDGET: "50k" }, "/tmp");
-		const server = resolveSettings({ budget: "16k", guard: "off" }, {}, "/tmp");
+		const server = resolveSettings({ budget: "16k", compaction: "off" }, {}, "/tmp");
 		const result = serverBase(own, { base: settingsAsOverrides(server) });
 		expect(result.source).toBe("server");
 		expect(result.base.budget.contextBudget).toBe(16_000);
-		expect(result.base.guard).toBe("off");
+		expect(result.base.compaction).toBe("off");
 		expect(result.base.mirrorDir).toBe("/m");
 		expect(serverBase(own, {}).source).toBe("tui");
 		expect(serverBase(own, undefined).base).toBe(own);

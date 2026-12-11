@@ -22,17 +22,17 @@ describe.skipIf(!ENABLED)("opencode-clm /clm completion in the TUI", () => {
 		try {
 			expect(await tui.waitFor(/E2E_DONE/, 60_000)).toBe(true);
 			await Bun.sleep(1_000);
-			await tui.type("/clm config gu");
+			await tui.type("/clm config ga");
 			await tui.write("\t", 800);
-			expect(await tui.waitFor(/\/clm config guard /)).toBe(true);
-			await tui.type("of");
+			expect(await tui.waitFor(/\/clm config gate /)).toBe(true);
+			await tui.type("sh");
 			await tui.write("\t", 800);
-			expect(await tui.waitFor(/\/clm config guard off/)).toBe(true);
+			expect(await tui.waitFor(/\/clm config gate shrink/)).toBe(true);
 			await tui.write("\r", 800);
 			const overrides = join(c.sessionDir(), "overrides.json");
 			const deadline = Date.now() + 10_000;
 			while (!existsSync(overrides) && Date.now() < deadline) await Bun.sleep(150);
-			expect(JSON.parse(readFileSync(overrides, "utf8")).overrides).toEqual({ guard: "off" });
+			expect(JSON.parse(readFileSync(overrides, "utf8")).overrides).toEqual({ gate: "shrink" });
 			// Ambiguous: the items are listed and the line is kept.
 			await tui.type("/clm o");
 			await tui.write("\t", 800);

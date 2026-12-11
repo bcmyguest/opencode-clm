@@ -58,16 +58,121 @@ describe("context hook", () => {
 		expect(JSON.stringify(next.messages.at(-1))).toContain("Applied revision 1");
 	});
 
-	test("compaction auto keeps a window budget under OpenCode's compaction threshold; on does not", async () => {
-		// Model window 100k, output 8k: OpenCode compacts at 100k − 16k (15% = 15k < 16k) = 84k.
+	test("CLM budget uses the provider output limit in auto and on modes", async () => {
 		const auto = await load({ budget: "window" });
 		await request(auto, conversation());
 		await auto.commands.get(STATUS_COMMAND)!.execute({ sessionID: SESSION, prompt: { text: "" }, delivery: "steer" });
-		expect(auto.synthetic.at(-1)!.text).toContain("84,000");
+		expect(auto.synthetic.at(-1)!.text).toContain("92,000");
 		const on = await load({ budget: "window", compaction: "on" });
 		await request(on, conversation());
 		await on.commands.get(STATUS_COMMAND)!.execute({ sessionID: SESSION, prompt: { text: "" }, delivery: "steer" });
 		expect(on.synthetic.at(-1)!.text).toContain("92,000");
+	});
+
+	test("automatic compaction prompts at threshold minus headroom, repeats four times, then stops", async () => {
+		const below = await load();
+		expect(JSON.stringify((await request(below, conversation())).messages)).not.toContain("Compact your live context now");
+		const h = await load();
+		const large = () => conversation("x".repeat(340_000));
+		const first = await request(h, large());
+		expect(first.messages.at(-1)?.role).toBe("user");
+		expect(JSON.stringify(first.messages.at(-1))).toContain("Compact your live context now");
+		for (let i = 0; i < 3; i++) {
+			const repeated = await request(h, large());
+			expect(JSON.stringify(repeated.messages.at(-1))).toContain("Compact your live context now");
+		}
+		const stopped = await request(h, large());
+		expect(JSON.stringify(stopped.messages.at(-1))).not.toContain("Compact your live context now");
+	});
+
+	test("automatic compaction prompts one request's growth before OpenCode's threshold", async () => {
+		// Window 100k: OpenCode compacts at 84k. About 40k, then about 65k: the next step would cross.
+		const h = await load();
+		const first = await request(h, conversation("x".repeat(160_000)));
+		expect(JSON.stringify(first.messages)).not.toContain("Compact your live context now");
+		const second = await request(h, conversation("x".repeat(260_000)));
+		expect(JSON.stringify(second.messages.at(-1))).toContain("Compact your live context now");
+	});
+
+	test("the growth counts from the first request, when only the task is in context", async () => {
+		const h = await load();
+		const task = await request(h, conversation().slice(0, 1));
+		expect(JSON.stringify(task.messages)).not.toContain("Compact your live context now");
+		const second = await request(h, conversation("x".repeat(260_000)));
+		expect(JSON.stringify(second.messages.at(-1))).toContain("Compact your live context now");
+	});
+
+	test("automatic compaction measures as OpenCode does: the last reply's reported usage", async () => {
+		const h = await load();
+		await h.emit({ type: "session.step.ended", data: { sessionID: SESSION, assistantMessageID: "msg_a2", tokens: { input: 82_000, output: 10, reasoning: 0, cache: { read: 0, write: 0 } } } });
+		const next = await request(h, conversation());
+		expect(JSON.stringify(next.messages.at(-1))).toContain("Compact your live context now");
+	});
+
+	test("OpenCode's measure counts the measured reply's own tool results", async () => {
+		// Window 100k, threshold 84k, first-request margin 4,096. Usage 50k and a 30k-token
+		// result: neither alone reaches 79,904, together they do (OpenCode's own sum).
+		const h = await load();
+		const messages = conversation("x".repeat(120_000)).slice(0, 3);
+		await h.emit({ type: "session.step.ended", data: { sessionID: SESSION, assistantMessageID: "msg_a1", finish: "tool-calls", tokens: { input: 50_000, output: 10, reasoning: 0, cache: { read: 0, write: 0 } } } });
+		const next = await request(h, messages);
+		expect(JSON.stringify(next.messages.at(-1))).toContain("Compact your live context now");
+		expect(JSON.stringify(next.messages.at(-1))).toContain("opencode-clm sent this automatically");
+		expect(JSON.stringify(next.messages.at(-1))).toContain("above 84,000 tokens");
+	});
+
+	test("a reply with an error, a zero-size request or another provider is not OpenCode's measure", async () => {
+		const usage = { input: 82_000, output: 10, reasoning: 0, cache: { read: 0, write: 0 } };
+		const failed = await load();
+		await failed.emit({ type: "session.step.ended", data: { sessionID: SESSION, assistantMessageID: "msg_a2", finish: "error", tokens: usage } });
+		expect(JSON.stringify((await request(failed, conversation())).messages)).not.toContain("Compact your live context now");
+		// A zero-size reply keeps the earlier measured one: 82k reported for msg_a1 still counts.
+		const zero = await load();
+		await zero.emit({ type: "session.step.ended", data: { sessionID: SESSION, assistantMessageID: "msg_a1", finish: "tool-calls", tokens: usage } });
+		await zero.emit({ type: "session.step.ended", data: { sessionID: SESSION, assistantMessageID: "msg_a2", finish: "stop", tokens: { input: 0, output: 10, reasoning: 0, cache: { read: 0, write: 0 } } } });
+		expect(JSON.stringify((await request(zero, conversation())).messages.at(-1))).toContain("Compact your live context now");
+		const other = await load();
+		await other.emit({ type: "session.step.started", data: { sessionID: SESSION, assistantMessageID: "msg_a2", model: { providerID: "elsewhere", id: "m" } } });
+		await other.emit({ type: "session.step.ended", data: { sessionID: SESSION, assistantMessageID: "msg_a2", finish: "stop", tokens: usage } });
+		expect(JSON.stringify((await request(other, conversation())).messages)).not.toContain("Compact your live context now");
+		const same = await load();
+		await same.emit({ type: "session.step.started", data: { sessionID: SESSION, assistantMessageID: "msg_a2", model: { providerID: "p", id: "m" } } });
+		await same.emit({ type: "session.step.ended", data: { sessionID: SESSION, assistantMessageID: "msg_a2", finish: "stop", tokens: usage } });
+		expect(JSON.stringify((await request(same, conversation())).messages)).toContain("Compact your live context now");
+	});
+
+	test("the prompt must fit min(input, context), the window OpenCode compacts against", async () => {
+		// Context 50k, input 100k: OpenCode's window is 50k, its threshold 34k.
+		const limit = { context: 50_000, input: 100_000, output: 4_000 };
+		const fits = await load({}, limit);
+		expect(JSON.stringify((await request(fits, conversation("x".repeat(120_000)))).messages.at(-1))).toContain("Compact your live context now");
+		// About 47k: past the threshold, but the prompt and its headroom no longer fit in 50k.
+		const full = await load({}, limit);
+		expect(JSON.stringify((await request(full, conversation("x".repeat(184_000)))).messages)).not.toContain("Compact your live context now");
+	});
+
+	test("after a revision change outside a request, the reported usage is stale and only the estimate counts", async () => {
+		const usage = { input: 82_000, output: 10, reasoning: 0, cache: { read: 0, write: 0 } };
+		const run = async (reset: boolean) => {
+			const h = await load();
+			await request(h, conversation());
+			if (reset) await status(h, "reset");
+			await h.emit({ type: "session.step.ended", data: { sessionID: SESSION, assistantMessageID: "msg_a2", finish: "stop", tokens: usage } });
+			return JSON.stringify((await request(h, conversation())).messages);
+		};
+		expect(await run(false)).toContain("Compact your live context now");
+		expect(await run(true)).not.toContain("Compact your live context now");
+	});
+
+	test("an accepted edit ends automatic compaction prompts", async () => {
+		const h = await load();
+		await request(h, conversation("x".repeat(340_000)));
+		const mirror = readFileSync(mirrorPath(h), "utf8");
+		const id = /role=toolResult id=(\S+)/.exec(mirror)?.[1];
+		expect(id).toBeDefined();
+		writeFileSync(mirrorPath(h), replaceBody(mirror, id!, "short result"));
+		const next = await request(h, conversation("x".repeat(340_000)));
+		expect(JSON.stringify(next.messages)).not.toContain("Compact your live context now");
 	});
 
 	test("the compaction hook adds the CLM instruction and leaves the history as sent", async () => {
@@ -265,7 +370,7 @@ describe("continuity tools through the plugin", () => {
 		const note = next.messages.find((message) => text(message).includes("[CLM CONTINUITY"));
 		expect(note?.role).toBe("user");
 		expect(text(note)).toContain(annotationId);
-		expect(next.messages.indexOf(note!)).toBeGreaterThan(2); // after the conversation
+		expect(next.messages.indexOf(note!)).toBe(1); // after the pinned task and before editable history
 
 		const recall = h.tools.get("clm_recall")!;
 		expect((await recall.execute({ id: annotationId }, { sessionID: SESSION })).content).toContain("big output");
@@ -391,13 +496,12 @@ describe("/clm config", () => {
 		const page = await status(h, "config");
 		expect(page).toContain("CLM settings for this session");
 		expect(page).toMatch(/Budget +16k/);
-		expect(await status(h, "config Overflow")).toContain("Overflow guard: on — ");
 		expect(await status(h, "config budget 20k")).toContain("CLM Budget: 20k. It applies from the next request.");
-		expect(await status(h, "config guard off")).toContain("CLM Overflow guard: off.");
-		expect(overrides(h)).toEqual({ version: 1, overrides: { budget: 20_000, guard: "off" } });
+		expect(await status(h, "config guard off")).toContain('Unknown setting "guard"');
+		expect(overrides(h)).toEqual({ version: 1, overrides: { budget: 20_000 } });
 		expect(await status(h, "config budget lots")).toContain("[CLM] /clm failed: budget must be a number of tokens");
 		expect(await status(h, "config bogus 1")).toContain('Unknown setting "bogus"');
-		expect(await status(h)).toContain("Changed: budget 20k, guard off");
+		expect(await status(h)).toContain("Changed: budget 20k");
 
 		expect(await status(h, "off")).toContain("CLM is off");
 		expect(overrides(h).overrides.editing).toBe(false);

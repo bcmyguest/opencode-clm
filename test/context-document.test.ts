@@ -336,6 +336,50 @@ describe("rejections", () => {
 		const result = applyContextDocument(malformed, snapshot, { gate: "none" });
 		expect(result.accepted).toBe(false);
 		expect(result.reason).toContain("malformed headers");
+		expect(result.reason).toContain("standalone");
+		expect(result.reason).toContain(JSON.stringify(malformed.split("\n").find((line) => line.includes("missing=true"))));
+		expect(result.reason).toContain("(1)");
+		expect(result.reason).toContain("insert a newline after it");
+	});
+
+	test("a stale-nonce header is diagnosed while its text remains ordinary block content", () => {
+		const snapshot = renderContextDocument(conversation(), { documentSeed: "current" });
+		const stale = "[[CTX_TURN document=old-document index=1 role=user id=old-id protected=false]]";
+		const result = applyContextDocument(snapshot.text.replace("Fix the parser", `${stale}\nFix the parser`), snapshot, { ...clm, gate: "none" });
+		expect(result.accepted).toBe(true);
+		expect(result.diagnostics.join(" ")).toContain("stale-nonce header");
+		expect(result.messages[0]!.content).toContain(stale);
+	});
+
+	test("headerless rewrite keeps stale-header and acceptance diagnostics", () => {
+		const snapshot = renderContextDocument(conversation(), { documentSeed: "current" });
+		const stale = "[[CTX_TURN document=old-document index=1 role=user id=old-id protected=false]]";
+		const edited = `${snapshot.text.split("\n")[0]}\n${stale}\nA concise summary`;
+		const result = applyContextDocument(edited, snapshot, { ...clm, gate: "none" });
+		expect(result.accepted).toBe(true);
+		expect(result.diagnostics[0]).toContain("stale-nonce header");
+		expect(result.diagnostics.at(-1)).toContain("Accepted a headerless rewrite");
+	});
+
+	test("stale-header diagnostics cap at three lines and 160 characters", () => {
+		const snapshot = renderContextDocument(conversation(), { documentSeed: "current" });
+		const stale = Array.from({ length: 4 }, (_, i) => `[[CTX_TURN document=old-${i} index=1 role=user id=${"x".repeat(180)} protected=false]]`).join("\n");
+		const edited = `${snapshot.text.split("\n")[0]}\n${stale}\nA concise summary`;
+		const result = applyContextDocument(edited, snapshot, { ...clm, gate: "none" });
+		const staleDiagnostics = result.diagnostics.filter((line) => line.includes("stale-nonce header"));
+		expect(staleDiagnostics).toHaveLength(3);
+		for (const line of staleDiagnostics) {
+			const quoted = /header: ("(?:[^"\\]|\\.)*")\./.exec(line)?.[1];
+			expect(quoted).toBeDefined();
+			expect(JSON.parse(quoted!).length).toBe(160);
+		}
+	});
+
+	test("a free-text summary has no stale-nonce warning", () => {
+		const snapshot = renderContextDocument(conversation());
+		const result = applyContextDocument("A concise summary", snapshot, { ...clm, gate: "none" });
+		expect(result.accepted).toBe(true);
+		expect(result.diagnostics.join(" ")).not.toContain("stale-nonce");
 	});
 });
 
@@ -611,7 +655,7 @@ describe("stable document nonce", () => {
 		expect(identity.accepted).toBe(true);
 		expect(identity.messages[3]).toBe(withTool[3]!);
 		const edited = snapshot.text.replace("$ head -3 LIVE_CONTEXT.md", "$ head -3 (trimmed)");
-		const result = applyContextDocument(edited, snapshot, clm);
+		const result = applyContextDocument(edited, snapshot, { ...clm, gate: "none" });
 		expect(result.accepted).toBe(true);
 		const text = JSON.stringify(result.messages[3]!.content);
 		expect(text).toMatch(/\[\[CTX_TURN document=/);
@@ -675,9 +719,12 @@ describe("headerless rewrite", () => {
 		const stale = applyContextDocument(old.text, current, clm);
 		expect(stale.accepted).toBe(false);
 		expect(stale.reason).toContain("Mirror metadata does not match");
-		// Old block headers without any metadata line are stale too.
+		// Stale nonce headers without metadata are ordinary text in a headerless rewrite.
 		const headersOnly = old.text.slice(old.text.indexOf("[[CTX_TURN"));
-		expect(applyContextDocument(headersOnly, current, clm).reason).toContain("Mirror metadata does not match");
+		const rewritten = applyContextDocument(headersOnly, current, { ...clm, gate: "none" });
+		expect(rewritten.accepted).toBe(true);
+		expect(rewritten.diagnostics.join(" ")).toContain("stale-nonce header");
+		expect(rewritten.diagnostics.join(" ")).toContain("Accepted a headerless rewrite");
 		// So is a summary under an older revision's metadata line.
 		const previous = renderContextDocument(withTool, { revision: 1, protectedIndexes: new Set(), documentSeed: "s" });
 		const underOldMeta = `${current.text.split("\n")[0]}\n\n${summary}`;

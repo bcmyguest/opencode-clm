@@ -78,6 +78,12 @@ describe("chart", () => {
 		expect(near.some((line) => line.includes("┼╌"))).toBe(true);
 	});
 
+	test("bucket descriptions report generated tokens separately", () => {
+		const timeline = buildTimeline([request(1000, 1), request(1000, 2, { observedPrevious: 900, observedOutput: 42 })]);
+		const bucket = layoutTimeline(timeline, { width: 60 }).buckets[0]!;
+		expect(describeTimelineBucket(timeline, bucket)).toContain("42 generated tok");
+	});
+
 	test("empty session", () => {
 		const empty = buildTimeline([]);
 		expect(empty).toEqual({ points: [], markers: [], peakTokens: 0, turnStarts: [] });

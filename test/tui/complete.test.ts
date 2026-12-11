@@ -32,7 +32,7 @@ describe("/clm completion items", () => {
 
 	test("prefix filter, and a setting's choices after config <setting>", () => {
 		expect(clmCompletions("s")).toEqual(["settings", "status"]);
-		expect(clmCompletions("config g")).toEqual(["config gate", "config guard"]);
+		expect(clmCompletions("config g")).toEqual(["config gate"]);
 		expect(clmCompletions("config gate s")).toEqual(["config gate shrink"]);
 		expect(clmCompletions("config budget ")).toEqual([]);
 		expect(clmCompletions("x")).toEqual([]);
@@ -50,9 +50,9 @@ describe("/clm completion items", () => {
 
 describe("Tab intercept", () => {
 	test("completes the line and puts the cursor at its end", () => {
-		const { result, calls, prompt } = tab("/clm config gu");
-		expect(result?.text).toBe("/clm config guard ");
-		expect([calls.consumed, prompt.plainText, prompt.cursorOffset]).toEqual([1, "/clm config guard ", 18]);
+		const { result, calls, prompt } = tab("/clm config ga");
+		expect(result?.text).toBe("/clm config gate ");
+		expect([calls.consumed, prompt.plainText, prompt.cursorOffset]).toEqual([1, "/clm config gate ", 17]);
 	});
 
 	test("shows the items when Tab cannot extend the line", () => {

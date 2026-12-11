@@ -83,7 +83,6 @@ export interface ClmStatus {
 	accepted: number;
 	rejected: number;
 	gate: EditGate;
-	guard: "withhold" | "off";
 	/** Latest budget reading; undefined before the first request. */
 	reading?: BudgetReading;
 	/** Fixed overhead, usable and effective budget (`budgetFit`); undefined while the budget is unknown. */
@@ -96,7 +95,7 @@ export interface ClmStatus {
 	/** OpenCode's newest compaction of the session in this process. */
 	lastCompaction?: { reason: "auto" | "manual"; at: number };
 	steering?: SteeringDocument;
-	/** Settings changed for this session (`budget 20k, guard off`); absent when none. */
+	/** Settings changed for this session (`budget 20k, compaction off`); absent when none. */
 	changed?: string;
 	/** Saved settings that could not be used. */
 	settingsWarning?: string;
@@ -118,8 +117,8 @@ export function statusText(status: ClmStatus): string {
 	const lines = [
 		`CLM status for session ${status.sessionID}`,
 		`mirror: ${status.mirrorPath}`,
-		...(status.mode ? ["mode notices-only: budget notices and the overflow guard run; no mirror and no protocol prompt, so the model cannot edit its context"] : []),
-		`revision ${status.revision} · edits accepted ${status.accepted} · rejected ${status.rejected} · gate ${status.gate} · guard ${status.guard}`,
+		...(status.mode ? ["mode notices-only: budget notices run; no mirror and no protocol prompt, so the model cannot edit its context"] : []),
+		`revision ${status.revision} · edits accepted ${status.accepted} · rejected ${status.rejected} · gate ${status.gate}`,
 		status.reading
 			? `${budgetSummaryLine(status.reading)} · model window ${status.modelWindow ? formatTokens(status.modelWindow) : "unknown"}`
 			: "budget: unknown until the first request",

@@ -67,7 +67,7 @@ export function sizeLine(latest: Pick<TimelinePoint, "tokens" | "measured" | "es
 
 /**
  * Settings-page details after the size lines (pi's settings summary): calibration, the
- * overflow guard's limit, the steering document with its hash, annotation counts.
+ * compaction line, the steering document with its hash, annotation counts.
  */
 export function detailLines(
 	effective: SettingsValues,
@@ -82,15 +82,15 @@ export function detailLines(
 	}
 	if (effective.settings.mode === "notices-only") {
 		lines.push(effective.editing
-			? "Mode notices-only: budget notices and the guard run; no mirror, the model cannot edit its context"
+			? "Mode notices-only: budget notices run; no mirror, the model cannot edit its context"
 			: "Mode notices-only (CLM editing is off, so nothing runs)");
 	}
-	const limit = model.budgetInfo?.limit;
-	lines.push(effective.settings.guard === "off"
-		? "Guard off"
-		: `Guard withholds the oldest tool results above ${limit === undefined ? "budget − reserve" : formatTokenCount(limit)}`);
-	// pi appends the native-compaction state; a plugin cannot turn OpenCode 2's off.
-	if (effective.settings.compaction === "off") lines[lines.length - 1] += " · compaction off has no effect (set compaction.auto false in opencode.json)";
+	// Upstream's Compact line. A plugin cannot turn OpenCode 2's compaction off.
+	lines.push(effective.settings.compaction === "on"
+		? "Compact OpenCode's automatic compaction, unchanged"
+		: effective.settings.compaction === "off"
+			? "Compact OpenCode's automatic compaction off has no effect (set compaction.auto false in opencode.json)"
+			: "Compact at OpenCode's threshold the model compacts first, OpenCode's compaction is the fallback");
 	// The hash prefix identifies an experiment arm (compare with sha256sum).
 	if (model.steering) lines.push(`Steering ${model.steering.name} (sha256 ${model.steering.hash}…)`);
 	const counts = model.annotations;

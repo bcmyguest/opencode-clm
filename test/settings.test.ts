@@ -13,7 +13,6 @@ describe("resolveSettings", () => {
 		expect(settings.enabled).toBe(true);
 		expect(settings.budget).toEqual(DEFAULT_BUDGET_POLICY);
 		expect(settings.gate).toBe("fit");
-		expect(settings.guard).toBe("withhold");
 		expect(settings.observationCap).toEqual({ headFraction: 0.8 });
 		expect(settings.mirrorDir).toBe(join(project, ".opencode", "clm"));
 		expect(settings.steeringPath).toBeUndefined();
@@ -43,6 +42,7 @@ describe("resolveSettings", () => {
 		expect(resolveSettings({ budget: "1.5m" }, {}, project).budget.contextBudget).toBe(1_500_000);
 		expect(resolveSettings({ budget: "200_000" }, {}, project).budget.contextBudget).toBe(200_000);
 		expect(resolveSettings({}, { CLM_BUDGET: "200,000" }, project).budget.contextBudget).toBe(200_000);
+		expect(resolveSettings({}, { CLM_BUDGET: "80%" }, project).budget.contextFraction).toBe(0.8);
 		expect(resolveSettings({ budget: "window" }, {}, project).budget.contextBudget).toBeUndefined();
 	});
 
@@ -78,7 +78,8 @@ describe("resolveSettings", () => {
 		expect(resolveSettings({}, { CLM_ESTIMATE_FACTOR: "1.5" }, project).estimateFactor).toBe(1.5);
 		const flags = resolveSettings({ skill: false, commands: "off" }, { CLM_ENABLED: "no", CLM_REASONING: "0", CLM_DUMP_REQUESTS: "yes" }, project);
 		expect(flags).toMatchObject({ enabled: false, reasoning: false, dumpRequests: true, skill: false, commands: false });
-		expect(resolveSettings({}, { CLM_OVERFLOW: "off" }, project).guard).toBe("off");
+		expect(resolveSettings({ guard: "withhold" }, {}, project)).not.toHaveProperty("guard");
+		expect(resolveSettings({}, { CLM_OVERFLOW: "legacy-value" }, project)).not.toHaveProperty("guard");
 	});
 
 	test("an invalid value throws an error naming the setting", () => {
@@ -93,7 +94,7 @@ describe("resolveSettings", () => {
 			[{ estimateFactor: true }, {}, /^estimateFactor/],
 			[{ estimateFactor: [2] }, {}, /^estimateFactor/],
 			[{ gate: "maybe" }, {}, /^gate/],
-			[{}, { CLM_OVERFLOW: "drop" }, /^guard/],
+
 			[{}, { CLM_OBSERVATION_CAP: "many" }, /^observationCap/],
 			[{ observationCap: 50 }, {}, /^observationCap: observation cap must be at least 200/],
 			[{}, { CLM_OBSERVATION_CAP: "10000:2" }, /^observationCap head fraction/],

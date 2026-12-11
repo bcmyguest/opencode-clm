@@ -9,7 +9,7 @@
  *
  * `mode notices-only` (`noticesOnly`) skips steps 1, 2 and 4: the accepted revision, if any,
  * stays in state.json but is not applied, nothing is rendered or committed, and the request
- * carries the raw history (reasoning view, cap and guard still apply) with every notice.
+ * carries the raw history (reasoning view and cap still apply) with every notice.
  * Switching back to `edit` applies the kept revision again while it still matches the
  * history; a mismatch then takes the usual restore-or-reset path.
  *
@@ -19,10 +19,10 @@
  *                      apply it (edit gate) and save a new checkpoint over that render's source
  *                   2. project: checkpoint.projected ++ source suffix; after a compaction,
  *                      rebase onto the summarized history; on any other mismatch, reset
- *                   3. reasoning view, observation cap, overflow guard (new suffix only)
+ *                   3. reasoning view and observation cap (new suffix only)
  *                   4. render the effective context to the mirror
- *                   5. notices: edit outcome, reset, overflow, continuity size, budget tier
- *                   6. output: pinned ++ unflatten(effective) ++ continuity ++ notices
+ *                   5. notices: edit outcome, reset, continuity size, budget tier
+ *                   6. output: pinned ++ continuity ++ unflatten(effective) ++ notices
  *
  * Anchor: a checkpoint digests the flattened source with tool-result content left out
  * (projection.ts), so OpenCode's prune does not discard it. The same rule means any other
@@ -33,7 +33,7 @@
  * carries the new text while the mirror and estimate keep the revision's.
  *
  * Measurement: one estimator, chars/4 × `estimateFactor`, then × the calibration factor.
- * The edit gate, the overflow guard and the budget reading all use it, in tokens, and all
+ * The edit gate and the budget reading both use it, in tokens, and both
  * count the system prompt and tool schemas once `scope` holds their sizes. The
  * calibrator learns only from requests whose full scope (system prompt and tool schemas
  * included) was estimated; without those sizes it stays at 1.
@@ -69,7 +69,6 @@ import { MirrorDirectoryError, MirrorStore } from "./mirror-store.ts";
 import { capObservations } from "./observation.ts";
 import { flatten, noteMessage, unflatten, withoutReasoning, type OcInfo, type OcMessage } from "./opencode.ts";
 import { sizeTrailer } from "./compaction.ts";
-import { applyOverflowGuard, overflowGuardLimit, overflowNoticeText } from "./overflow.ts";
 import type { ClmStatus } from "./presentation.ts";
 import { applyProjection, createProjectionCheckpoint, digestSourceContent, type ProjectionCheckpoint } from "./projection.ts";
 import { clearHistory, loadHistory, remapProjection, saveHistoryEntry, type HistoryEntry } from "./history.ts";
@@ -132,7 +131,7 @@ export interface MirrorCheck {
 }
 
 interface Baseline extends TurnBaseline {
-	/** Fit-gate limit for an edit of this render, tokens (guard limit net of the pinned task and continuity). */
+	/** Fit-gate limit for an edit of this render, tokens (budget − reserve, net of the pinned task and continuity). */
 	limit?: number;
 }
 
@@ -169,6 +168,7 @@ export interface ForkOrigin {
 
 export interface ObservedRequest {
 	tokens: number;
+	outputTokens?: number;
 	/** Position of the reporting assistant message in the raw OpenCode history. */
 	index: number;
 	messageID: string;
@@ -184,7 +184,7 @@ export function lastProviderReported(raw: readonly OcMessage[]): ObservedRequest
 		if (info.role !== "assistant" || info.error || info.summary || !info.tokens) continue;
 		const tokens = info.tokens;
 		const total = Number(tokens.input ?? 0) + Number(tokens.cache?.read ?? 0) + Number(tokens.cache?.write ?? 0);
-		if (Number.isFinite(total) && total > 0) return { tokens: total, index, messageID: info.id };
+		if (Number.isFinite(total) && total > 0) return { tokens: total, ...(Number.isFinite(info.tokens.output) ? { outputTokens: Number(info.tokens.output) } : {}), index, messageID: info.id };
 	}
 	return undefined;
 }
@@ -226,7 +226,7 @@ export class ClmSession {
 	limits: ModelLimits = {};
 	/**
 	 * Set once the system transform has seen the model, with or without a window. Until then
-	 * a fallback budget is provisional: the guard, fit gate, reminders and trailer stand down.
+	 * a fallback budget is provisional: the fit gate, reminders and trailer stand down.
 	 * A model that reports no window keeps the fallback, which then applies in full.
 	 */
 	limitsKnown = false;
@@ -341,7 +341,7 @@ export class ClmSession {
 		return this.overrides.editing ?? this.state.enabled;
 	}
 
-	/** `mode notices-only`: notices and the guard run, the model cannot edit its context. */
+	/** `mode notices-only`: notices run, the model cannot edit its context. */
 	get noticesOnly(): boolean {
 		return this.settings.mode === "notices-only";
 	}
@@ -467,9 +467,13 @@ export class ClmSession {
 	 * counted). Undefined when the history holds no message to compact.
 	 */
 	idleEstimate(raw: OcMessage[]): number | undefined {
+		return flatten(raw.slice(pinnedCount(raw))).length === 0 ? undefined : this.requestEstimate(raw);
+	}
+
+	/** `idleEstimate` for any history, the pinned task alone included. */
+	requestEstimate(raw: OcMessage[]): number {
 		const pinned = pinnedCount(raw);
 		const source = flatten(raw.slice(pinned));
-		if (source.length === 0) return undefined;
 		const projection = applyProjection(source, this.state.checkpoint);
 		const effective = projection.valid ? projection.messages : source;
 		return this.scopeSize().scopeTokens + this.estimate(flatten(raw.slice(0, pinned))) + this.estimate(effective);
@@ -494,7 +498,7 @@ export class ClmSession {
 		return total;
 	}
 
-	/** Calibrated tokens: the single estimator for gate, guard and budget. */
+	/** Calibrated tokens: the single estimator for gate and budget. */
 	estimate = (messages: LiveContextMessage[]): number => this.calibrator.apply(this.rawTokens(messages));
 
 	private noticeTokens(notices: readonly string[]): number {
@@ -527,18 +531,17 @@ export class ClmSession {
 	}
 
 	/**
-	 * budget − reserve: the limit the overflow guard enforces. Undefined while the budget is
-	 * unknown or a fallback (`FALLBACK_BUDGET`, model window not yet known): the guard then
-	 * withholds nothing.
+	 * budget − reserve: the fit gate's limit. Undefined while the budget is unknown or a
+	 * fallback (`FALLBACK_BUDGET`, model window not yet known): the gate then accepts every edit.
 	 */
 	/** A fallback budget read before the model's limits arrived (see `limitsKnown`). */
 	private provisional(resolved: Pick<BudgetReading, "source">): boolean {
 		return resolved.source === "fallback" && !this.limitsKnown;
 	}
 
-	guardLimit(): number | undefined {
+	fitLimit(): number | undefined {
 		const resolved = this.resolvedBudget();
-		return resolved && !this.provisional(resolved) ? overflowGuardLimit(resolved.budget, resolved.reserve) : undefined;
+		return resolved && !this.provisional(resolved) ? Math.max(1, resolved.budget - resolved.reserve) : undefined;
 	}
 
 	/**
@@ -577,10 +580,7 @@ export class ClmSession {
 	/**
 	 * The budget-too-small check, once per session (plus once more when a provider count
 	 * replaces a fallback estimate). Decision: raise the effective budget to overhead +
-	 * WORKING_MARGIN + reserve (capped by the model window) rather than switch the overflow
-	 * guard off. With the guard off, one large tool result can push the request past the
-	 * model window; with the budget raised, reminders, the fit gate and the guard keep
-	 * working, measured against a budget the conversation can actually use. The overhead is
+	 * WORKING_MARGIN + reserve (capped by the model window) so reminders and the fit gate measure against a budget the conversation can actually use. The overhead is
 	 * persisted in `state.budgetCheck` and the raise is derived from it on every request, so
 	 * it survives a restart, and the event, toast and notice do not repeat.
 	 */
@@ -925,7 +925,7 @@ export class ClmSession {
 			request: this.requests,
 			revision: this.state.revision,
 			enabled: this.enabled,
-			budget: { budget: base.budget, reserve: base.reserve, limit: overflowGuardLimit(resolved.budget, resolved.reserve), source: base.source },
+			budget: { budget: base.budget, reserve: base.reserve, limit: Math.max(1, resolved.budget - resolved.reserve), source: base.source },
 			calibration: { factor: this.calibrator.factor, samples: this.calibrator.sampleCount },
 			...(steering ? { steering: { name: steering.name, hash: steering.hash, path: steering.path } } : {}),
 			...(this.steeringError ? { steeringError: this.steeringError } : {}),
@@ -1240,11 +1240,11 @@ export class ClmSession {
 		const compacted = noticesOnly ? false : this.compacted;
 		if (!noticesOnly) this.compacted = false;
 
-		// The raw source prefix is digested as flattened, before any view, cap or guard.
+		// The raw source prefix is digested as flattened, before any view or cap.
 		const source = flatten(raw.slice(pinned));
 		const observed = lastProviderReported(raw);
 		this.calibrator.observe(observed);
-		// Before the guard and the reading, so a raise applies to this request already.
+		// Before the reading, so a raise applies to this request already.
 		const measured = this.state.budgetCheck?.source === "provider" ? undefined : this.measureOverhead(raw, observed);
 		const alert = measured ? await this.checkBudget(measured) : undefined;
 		// Samples taken before the overhead was measured read the unmeasured part of the
@@ -1312,6 +1312,7 @@ export class ClmSession {
 			projection = applyProjection(source, this.state.checkpoint);
 		}
 		const checkpoint = noticesOnly ? undefined : this.state.checkpoint;
+
 		const suffixLength = projection.valid ? projection.suffix.length : 0;
 
 		let effective = projection.messages;
@@ -1325,11 +1326,11 @@ export class ClmSession {
 		const pinnedTokens = this.estimate(flatten(pinnedMessages));
 		const resolved = this.resolvedBudget();
 		// Model limits arrive one request late, so the first request of a process reads the
-		// FALLBACK_BUDGET placeholder. Withholding, reminding or refusing an edit against it is
+		// FALLBACK_BUDGET placeholder. Reminding or refusing an edit against it is
 		// undone on the next request (a prompt-cache miss, a spurious notice, an edit the real
-		// budget would accept), so none acts on a fallback: `guardLimit()` is undefined, which
+		// budget would accept), so none acts on a fallback: `fitLimit()` is undefined, which
 		// also leaves the fit gate unlimited, as with no budget at all.
-		const limit = this.guardLimit();
+		const limit = this.fitLimit();
 		const provisional = resolved !== undefined && this.provisional(resolved);
 		const { systemTokens, toolTokens } = this.scope;
 		const { measuredOverhead, scopeTokens } = this.scopeSize();
@@ -1338,31 +1339,7 @@ export class ClmSession {
 			...(toolTokens === undefined ? ["tool schemas"] : []),
 		];
 
-		let withheldCount = 0;
-		if (this.settings.guard === "withhold" && limit !== undefined) {
-			const before = continuityText(effective);
-			const fixedTokens = pinnedTokens + scopeTokens +
-				this.calibrator.apply((before ? this.textTokens(before) : 0) + this.noticeTokens(this.pendingNotices));
-			const guarded = applyOverflowGuard(effective, {
-				limit,
-				fixedTokens,
-				estimate: this.estimate,
-				saveDirectory: join(this.store.directory, "withheld"),
-				// The model's accepted context is respected; only the new raw suffix is withheld.
-				protectBefore: checkpoint ? effective.length - suffixLength : 0,
-			});
-			if (guarded.withheld.length > 0) {
-				effective = guarded.messages;
-				withheldCount = guarded.withheld.length;
-				this.pendingNotices.push(overflowNoticeText(guarded, limit, { noticesOnly }));
-				await this.log({
-					event: "overflow-guard",
-					withheld: guarded.withheld.map((record) => ({ id: record.toolCallId, tokens: record.tokens, file: record.file })),
-				});
-			}
-		}
-
-		// Continuity sits after the editable context, outside the mirror.
+		// Continuity stays outside the mirror and before the editable history for prefix reuse.
 		const continuity = continuityText(effective);
 		const continuityTokens = continuity ? this.calibrator.apply(this.textTokens(continuity)) : 0;
 		if (this.continuitySize.observe(continuity ? this.textTokens(continuity) : 0)) {
@@ -1420,8 +1397,7 @@ export class ClmSession {
 				await this.log({ event: "budget-notice-suppressed", tier: skipped.label, estimated: reading.estimated, cooldownUntil });
 			}
 			if (tier) {
-				// With the guard off nothing is withheld, so the notice must not describe it.
-				this.pendingNotices.push(budgetNoticeText(reading, tier, noticesOnly ? undefined : this.mirrorPath, this.settings.guard === "off" ? null : limit, { noticesOnly }));
+				this.pendingNotices.push(budgetNoticeText(reading, tier, noticesOnly ? undefined : this.mirrorPath, { noticesOnly }));
 				await this.log({ event: "budget-notice", tier: tier.label, estimated: reading.estimated });
 			}
 			this.lastReading = reading;
@@ -1431,8 +1407,8 @@ export class ClmSession {
 		this.pendingNotices = [];
 		const messages = [
 			...pinnedMessages,
-			...unflatten(effective, context),
 			...(continuity ? [noteMessage(continuity, "continuity", context)] : []),
+			...unflatten(effective, context),
 			...(notices.length > 0 ? [noteMessage(notices.join("\n\n"), `notice:${this.requests}`, context)] : []),
 		];
 
@@ -1478,9 +1454,9 @@ export class ClmSession {
 			sent: messages.length,
 			blocks: snapshot?.blocks.length ?? 0,
 			...(noticesOnly ? { mode: "notices-only" } : {}),
-			withheld: withheldCount,
 			estimated: reading?.estimated ?? requestTokens,
 			observedPrevious: observed?.tokens,
+			observedOutput: observed?.outputTokens,
 			// The assistant message that reported `observedPrevious`; a new id means a new count.
 			observedMessage: observed?.messageID,
 			calibration: this.calibrator.factor,
@@ -1524,7 +1500,6 @@ export class ClmSession {
 			accepted: this.accepted,
 			rejected: this.rejected,
 			gate: this.settings.gate,
-			guard: this.settings.guard,
 			reading: this.lastReading,
 			fit: this.budgetFit(),
 			modelWindow: this.limits.context,

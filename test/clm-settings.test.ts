@@ -21,13 +21,11 @@ describe("refreshSettings", () => {
 		expect(first.reading?.budget).toBe(4000);
 
 		await changeSetting(clm.changeRequest("/project"), "budget", "20k");
-		await changeSetting(clm.changeRequest("/project"), "guard", "off");
+
 		const second = await clm.transform(conversation());
 		expect(second.reading?.budget).toBe(20_000);
-		expect(clm.settings.guard).toBe("off");
-		expect(clm.baseSettings.guard).toBe("withhold");
-		expect(statusText(clm.status())).toContain("Changed: budget 20k, guard off");
-		expect(events(clm).filter((event) => event.event === "settings").at(-1).overrides).toEqual({ budget: 20_000, guard: "off" });
+		expect(statusText(clm.status())).toContain("Changed: budget 20k");
+		expect(events(clm).filter((event) => event.event === "settings").at(-1).overrides).toEqual({ budget: 20_000 });
 
 		await resetSettings(clm.store.directory);
 		const third = await clm.transform(conversation());
@@ -99,7 +97,7 @@ describe("panel files", () => {
 		expect(snapshot).toMatchObject({ request: 1, revision: 0, enabled: true, budget: { budget: 16_000, reserve: 2048, limit: 16_000 - 2048, source: "config" } });
 		expect(snapshot.input).toMatchObject({ raw: 3, sent: 3, suffix: 0 });
 		// The server's base, in overrides form: the TUI validates against it.
-		expect(snapshot.base).toMatchObject({ budget: 16_000, reserve: 2048, guard: "withhold", gate: "fit", cap: null, steering: null });
+		expect(snapshot.base).toMatchObject({ budget: 16_000, reserve: 2048, gate: "fit", cap: null, steering: null });
 		expect(sanitizeOverrides(snapshot.base).ignored).toEqual([]);
 		expect(snapshot.input.messages.map((message: { role: string }) => message.role)).toEqual(["user", "assistant", "toolResult", "toolResult", "assistant"]);
 		expect(Math.max(...snapshot.input.messages.map((message: { preview: string }) => message.preview.length))).toBeLessThanOrEqual(120);

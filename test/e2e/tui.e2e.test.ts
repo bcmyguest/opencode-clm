@@ -83,11 +83,11 @@ describe.skipIf(!ENABLED)("opencode-clm panel in the TUI", () => {
 			expect(await tui.waitFor(/E2E_DONE/)).toBe(true);
 			expect(tui.screen()).not.toContain("Live Context Viewer");
 
-			// A typed `/clm config guard off` is applied in the TUI: overrides.json, no model turn.
-			await tui.type("/clm config guard off");
+			// A typed `/clm config gate shrink` is applied in the TUI: overrides.json, no model turn.
+			await tui.type("/clm config gate shrink");
 			await tui.write("\r", 800);
-			expect(await tui.waitFor(/CLM Overflow guard: off/)).toBe(true);
-			expect(JSON.parse(readFileSync(overridesPath, "utf8")).overrides).toEqual({ budget: 20_000, guard: "off" });
+			expect(await tui.waitFor(/CLM Edit gate: shrink/)).toBe(true);
+			expect(JSON.parse(readFileSync(overridesPath, "utf8")).overrides).toEqual({ budget: 20_000, gate: "shrink" });
 			expect(c.mock.requests.length).toBe(requests);
 		} finally {
 			tui.kill();
@@ -98,7 +98,7 @@ describe.skipIf(!ENABLED)("opencode-clm panel in the TUI", () => {
 		try {
 			await server.command(c.sessionID(), "clm", "status");
 			const status = (await server.inbox(c.sessionID())).map((item) => item.payload.text ?? "").find((value) => value.startsWith("CLM status"))!;
-			expect(status).toContain("Changed: budget 20k, guard off");
+			expect(status).toContain("Changed: budget 20k, gate shrink");
 		} finally {
 			server.stop();
 		}

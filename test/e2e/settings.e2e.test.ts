@@ -6,7 +6,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { Case, CASE_TIMEOUT_MS, cleanup, DEFAULT_LIMIT, ENABLED, toolTexts } from "./harness.ts";
+import { Case, CASE_TIMEOUT_MS, cleanup, DEFAULT_LIMIT, ENABLED, toolTexts, userTexts } from "./harness.ts";
 import { shell, steps, text } from "./mock-server.ts";
 
 afterAll(cleanup);
@@ -49,16 +49,14 @@ describe.skipIf(!ENABLED)("opencode-clm settings: compaction, one-tool, trailer"
 	const big = (letter: string) => shell(`python3 -c "print(('${letter}'*99+'\\n')*400, end='')"`, `big output ${letter}`, "measured");
 	const bigScript = () => steps(big("a"), big("b"), big("c"), text("E2E_DONE", "measured"));
 
-	test("compaction auto: the guard keeps every request under OpenCode's threshold, so OpenCode never compacts", async () => {
+	test("compaction auto: CLM's compaction prompt reaches the model before OpenCode's fallback compaction", async () => {
 		const c = new Case("setting-compaction-auto", bigScript(), { limit: WINDOW, autocompact: true, config: COMPACTION });
 		await c.run(["Run the e2e script."]);
-		expect(c.mock.ofKind("compaction")).toHaveLength(0);
-		const main = c.mock.main();
-		expect(main).toHaveLength(4);
-		// auto gives the core OpenCode's 16,000-token reserve (src/v2.ts `prepare`): the sent
-		// context stays below window - reserve, where OpenCode 2 starts compacting.
-		for (const request of main) expect(request.measured).toBeLessThan(WINDOW.context - 16_000);
-		expect(c.events().filter((event) => event.event === "overflow-guard").length).toBeGreaterThan(0);
+		const compactions = c.mock.ofKind("compaction");
+		expect(compactions).toHaveLength(1);
+		const prompt = c.mock.main().find((request) => userTexts(request).some((note) => note.includes("Compact your live context now")));
+		expect(prompt).toBeDefined();
+		expect(prompt!.n).toBeLessThan(compactions[0]!.n);
 	}, CASE_TIMEOUT_MS);
 
 	test("compaction on, same script: OpenCode compacts at its threshold", async () => {

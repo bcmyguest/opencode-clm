@@ -38,6 +38,7 @@ interface ParsedDocument {
 	preamble: string;
 	duplicateIds: string[];
 	malformedCurrentHeaders: string[];
+	staleNonceHeaders: string[];
 }
 
 function normalizeJson(value: unknown): unknown {
@@ -260,6 +261,13 @@ function parseDocument(text: string, snapshot: ContextDocumentSnapshot): ParsedD
 		.split(/\r?\n/)
 		.map((line) => line.trim())
 		.filter((line) => line.startsWith(currentPrefix) && !validHeaderLines.has(line));
+	const staleNonceHeaders = text
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter((line) => {
+			const match = /^\[\[CTX_TURN document=([a-zA-Z0-9-]+) index=\d+ role=[A-Za-z][A-Za-z0-9_-]* id=[a-zA-Z0-9-]+ protected=(?:true|false)\]\]$/.exec(line);
+			return match !== null && match[1] !== snapshot.documentId;
+		});
 
 	const metadataEnd = metadata ? metadata[0].length : 0;
 	const firstBlockStart = matches[0]?.index ?? text.length;
@@ -279,7 +287,12 @@ function parseDocument(text: string, snapshot: ContextDocumentSnapshot): ParsedD
 		preamble,
 		duplicateIds,
 		malformedCurrentHeaders,
+		staleNonceHeaders,
 	};
+}
+
+function diagnosticLine(line: string): string {
+	return line.length > 160 ? `${line.slice(0, 157)}...` : line;
 }
 
 /**
@@ -289,7 +302,10 @@ function parseDocument(text: string, snapshot: ContextDocumentSnapshot): ParsedD
 function hasForeignFraming(text: string, snapshot: ContextDocumentSnapshot): boolean {
 	return text.split(/\r?\n/).some((raw) => {
 		const line = raw.trimStart();
-		if (line.startsWith("[[CTX_TURN ")) return true;
+		if (line.startsWith("[[CTX_TURN ")) {
+			const stale = /^\[\[CTX_TURN document=([a-zA-Z0-9-]+) index=\d+ role=[A-Za-z][A-Za-z0-9_-]* id=[a-zA-Z0-9-]+ protected=(?:true|false)\]\]$/.exec(line);
+			return stale === null || stale[1] === snapshot.documentId;
+		}
 		if (!line.startsWith("[[LIVE_CONTEXT ")) return false;
 		const meta = META_RE.exec(line);
 		return !meta ||
@@ -528,6 +544,9 @@ export function applyContextDocument(
 	};
 
 	const parsed = parseDocument(editedText, snapshot);
+	const diagnostics = parsed.staleNonceHeaders.slice(0, 3).map((line) =>
+		`Unrecognized stale-nonce header: ${JSON.stringify(diagnosticLine(line))}. It is not a recognized block boundary; its text may become part of another block. Copy the header from the current mirror to edit that block.`,
+	);
 	const metadataLine = snapshot.text.split("\n")[0] ?? "";
 	// States the current revision, what is wrong with the file, and the exact line to
 	// write, so the model can fix the file in one step.
@@ -565,6 +584,7 @@ export function applyContextDocument(
 	};
 	// A file with no current block headers but with framing lines from another document
 	// (or a stale revision) is an old mirror copied back, not a summary: reject it.
+	if (parsed.blocks.length === 0 && ((parsed.revision !== undefined && parsed.revision !== snapshot.revision) || (parsed.documentId !== undefined && parsed.documentId !== snapshot.documentId))) return staleMetadata();
 	if (parsed.blocks.length === 0 && hasForeignFraming(editedText, snapshot)) return staleMetadata();
 	// CLM: a file with no block headers at all is the model replacing its whole context
 	// with free text (the paper's "collapse to a summary" move). Accept it as one notes
@@ -592,11 +612,12 @@ export function applyContextDocument(
 		}
 		candidate.push(contextNote(body, undefined, "notes"));
 		candidateOrigins.push({ kind: "added" });
-		return finalize(candidate, candidateOrigins, removedSourceIndexes, [
+		diagnostics.push(
 			"Accepted a headerless rewrite: every block was replaced by one notes block" +
 				(firstUserIndex >= 0 ? " after the first user turn" : "") +
 				". To edit blocks individually, keep the [[CTX_TURN ...]] headers.",
-		]);
+		);
+		return finalize(candidate, candidateOrigins, removedSourceIndexes, diagnostics);
 	}
 	// With a stable document the baseline digest still changes every render (new raw
 	// messages), so only the revision and nonce identify the document the model edited.
@@ -613,7 +634,13 @@ export function applyContextDocument(
 		return rejected(snapshot, beforeEstimate, `Mirror contains duplicate block IDs: ${parsed.duplicateIds.join(", ")}.`);
 	}
 	if (parsed.malformedCurrentHeaders.length > 0) {
-		return rejected(snapshot, beforeEstimate, "Mirror contains malformed headers for the current document.");
+		const shown = parsed.malformedCurrentHeaders.slice(0, 3).map((line) => JSON.stringify(diagnosticLine(line)));
+		return rejected(
+			snapshot,
+			beforeEstimate,
+			`Mirror contains malformed headers for the current document (${parsed.malformedCurrentHeaders.length}): ${shown.join("; ")}. Each header must be one standalone line [[CTX_TURN document=... index=N role=... id=... protected=true|false]] with the body starting on the next line; if body text is glued to the closing ]], insert a newline after it.`,
+			diagnostics,
+		);
 	}
 
 	const sourceById = new Map(snapshot.blocks.map((block) => [block.id, block]));
@@ -634,7 +661,6 @@ export function applyContextDocument(
 		);
 	}
 
-	const diagnostics: string[] = [];
 	const candidate: LiveContextMessage[] = [];
 	const candidateOrigins: Array<{ sourceIndex?: number; kind: ContextEditSourceKind | "added" }> = [];
 	const removedSourceIndexes = new Set<number>();

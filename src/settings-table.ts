@@ -16,7 +16,7 @@ import { toEditGate, type EditGate } from "./policy.ts";
 import { HOUSE_STEERING, parseBudget, parseCompaction, parseCooldown, parseFlag, parseFractions, parseMode, parseTokens, type ClmMode, type ClmSettings, type CompactionMode } from "./settings.ts";
 
 export type SettingKey =
-	| "editing" | "budget" | "reserve" | "reminders" | "cooldown" | "gate" | "guard" | "compaction" | "cap" | "steering" | "mode" | "oneTool" | "trailer"
+	| "editing" | "budget" | "reserve" | "reminders" | "cooldown" | "gate" | "compaction" | "cap" | "steering" | "mode" | "oneTool" | "trailer"
 	| "compactPrompt" | "reasoning";
 
 /**
@@ -34,7 +34,6 @@ export interface ClmOverrides {
 	/** Reminder cooldown as a share of the budget; 0 is off. */
 	cooldown?: number;
 	gate?: EditGate;
-	guard?: "withhold" | "off";
 	compaction?: CompactionMode;
 	cap?: number | null;
 	capHead?: number;
@@ -165,7 +164,7 @@ export const SETTINGS_TABLE: readonly SettingDescriptor[] = [
 		key: "budget",
 		name: "budget",
 		label: "Budget",
-		description: `Token budget the reminders, the edit gate and the overflow guard measure against, OpenCode's system prompt and tool schemas included. A percentage of the model window minus its output limit (50%; ${compactTokens(FALLBACK_BUDGET)} while the window is unknown), a number (32k), or "window" for all of it. Env: CLM_BUDGET.`,
+		description: `Token budget the reminders and edit gate measure against, OpenCode's system prompt and tool schemas included. A percentage of the model window minus its output limit (50%; ${compactTokens(FALLBACK_BUDGET)} while the window is unknown), a number (32k), or "window" for all of it. Env: CLM_BUDGET.`,
 		placeholder: "50%, 32k, 1.5m, or window",
 		format: (values, context) => {
 			const policy = values.settings.budget;
@@ -190,7 +189,7 @@ export const SETTINGS_TABLE: readonly SettingDescriptor[] = [
 		key: "reserve",
 		name: "reserve",
 		label: "Reserve",
-		description: "Tokens kept free below the budget for the reply; the final reminder and the overflow guard act at budget − reserve. Env: CLM_RESERVE.",
+		description: "Tokens kept free below the budget for the reply; the final reminder acts at budget − reserve. Env: CLM_RESERVE.",
 		placeholder: "2048 or 2k",
 		format: (values) => compactTokens(values.settings.budget.reserve),
 		parse: (text) => ({ reserve: parseTokens(text, "reserve") }),
@@ -225,19 +224,10 @@ export const SETTINGS_TABLE: readonly SettingDescriptor[] = [
 		parse: (text) => ({ gate: toEditGate(text) }),
 	},
 	{
-		key: "guard",
-		name: "guard",
-		label: "Overflow guard",
-		description: "Above budget − reserve, hold back the oldest new tool results (full text saved to files) so the request fits. Env: CLM_OVERFLOW.",
-		choices: ["on", "off"],
-		format: (values) => onOff(values.settings.guard === "withhold"),
-		parse: (text) => ({ guard: parseFlag(text.trim().toLowerCase() === "withhold" ? "on" : text, "guard") ? "withhold" : "off" }),
-	},
-	{
 		key: "compaction",
 		name: "compaction",
 		label: "OC compaction",
-		description: "OpenCode's automatic compaction: auto keeps requests below OpenCode's threshold, so only a provider overflow compacts; on leaves the threshold in play; off cannot be set from a plugin (set compaction.auto false in opencode.json). Manual /compact always works. Env: CLM_NATIVE_COMPACTION.",
+		description: "OpenCode's automatic compaction: auto prompts for a CLM edit near its threshold; on leaves native compaction as the fallback without that prompt; off cannot be set from a plugin (set compaction.auto false in opencode.json). Manual /compact always works. Env: CLM_NATIVE_COMPACTION.",
 		choices: ["auto", "off", "on"],
 		format: (values) => values.settings.compaction,
 		parse: (text) => ({ compaction: parseCompaction(text) }),
@@ -271,7 +261,7 @@ export const SETTINGS_TABLE: readonly SettingDescriptor[] = [
 		key: "mode",
 		name: "mode",
 		label: "Mode",
-		description: "edit: the model edits its context through the mirror. notices-only: no mirror, no protocol prompt and no edits; budget notices and reminders, the overflow guard, the observation cap and the size trailer still apply, to compare telling the model its budget with letting it edit. An accepted revision is kept but not applied while notices-only is in force. Env: CLM_MODE.",
+		description: "edit: the model edits its context through the mirror. notices-only: no mirror, no protocol prompt and no edits; budget notices and reminders, the observation cap and the size trailer still apply, to compare telling the model its budget with letting it edit. An accepted revision is kept but not applied while notices-only is in force. Env: CLM_MODE.",
 		choices: ["edit", "notices-only"],
 		format: (values) => values.settings.mode,
 		parse: (text) => ({ mode: parseMode(text) }),
@@ -328,8 +318,6 @@ const ALIASES: Record<string, SettingKey> = {
 	remindercooldown: "cooldown",
 	gate: "gate",
 	"edit-gate": "gate",
-	guard: "guard",
-	overflow: "guard",
 	compaction: "compaction",
 	"native-compaction": "compaction",
 	cap: "cap",
@@ -386,7 +374,6 @@ export function applyOverrides(base: ClmSettings, overrides: ClmOverrides): ClmS
 		...base,
 		budget,
 		gate: overrides.gate ?? base.gate,
-		guard: overrides.guard ?? base.guard,
 		compaction: overrides.compaction ?? base.compaction,
 		oneTool: overrides.oneTool ?? base.oneTool,
 		trailer: overrides.trailer ?? base.trailer,
@@ -409,7 +396,6 @@ function baseValue(key: keyof ClmOverrides, values: SettingsValues): unknown {
 		case "reminders": return settings.budget.remindAtReserve || settings.budget.remindAtFractions.length > 0 ? [...settings.budget.remindAtFractions] : [];
 		case "cooldown": return settings.budget.reminderCooldown;
 		case "gate": return settings.gate;
-		case "guard": return settings.guard;
 		case "compaction": return settings.compaction;
 		case "oneTool": return settings.oneTool;
 		case "trailer": return settings.trailer;
@@ -430,7 +416,7 @@ function baseValue(key: keyof ClmOverrides, values: SettingsValues): unknown {
  */
 export function settingsAsOverrides(settings: ClmSettings): ClmOverrides {
 	const values: SettingsValues = { editing: true, settings };
-	const keys: Array<keyof ClmOverrides> = ["budget", "reserve", "reminders", "cooldown", "gate", "guard", "compaction", "cap", "capHead", "steering", "mode", "oneTool", "trailer", "compactPrompt", "reasoning"];
+	const keys: Array<keyof ClmOverrides> = ["budget", "reserve", "reminders", "cooldown", "gate", "compaction", "cap", "capHead", "steering", "mode", "oneTool", "trailer", "compactPrompt", "reasoning"];
 	return Object.fromEntries(keys.map((key) => [key, baseValue(key, values)])) as ClmOverrides;
 }
 
@@ -454,7 +440,6 @@ const VALID: Record<keyof ClmOverrides, (value: unknown) => boolean> = {
 	reminders: (value) => Array.isArray(value) && value.every((fraction) => isNumber(fraction) && fraction > 0 && fraction < 1),
 	cooldown: (value) => isNumber(value) && value >= 0 && value < 1,
 	gate: (value) => value === "fit" || value === "shrink" || value === "none",
-	guard: (value) => value === "withhold" || value === "off",
 	compaction: (value) => value === "auto" || value === "off" || value === "on",
 	oneTool: (value) => typeof value === "boolean",
 	trailer: (value) => typeof value === "boolean",
@@ -477,6 +462,7 @@ export function sanitizeOverrides(raw: unknown): { overrides: ClmOverrides; igno
 	const ignored: string[] = [];
 	for (const [key, value] of Object.entries(raw)) {
 		if (value === undefined) continue;
+		if (key === "guard") continue; // legacy, retired
 		if (Object.hasOwn(VALID, key) && VALID[key as keyof ClmOverrides](value)) overrides[key] = value;
 		else ignored.push(key);
 	}
@@ -492,7 +478,7 @@ export function changedSettings(base: SettingsValues, effective: SettingsValues)
 	).map((item) => item.key);
 }
 
-/** `budget 20k, guard off` for status text; empty when nothing changed. */
+/** `budget 20k, compaction off` for status text; empty when nothing changed. */
 export function changedSummary(base: SettingsValues, effective: SettingsValues, context?: FormatContext): string {
 	return changedSettings(base, effective)
 		.map((key) => SETTINGS_TABLE.find((item) => item.key === key)!)

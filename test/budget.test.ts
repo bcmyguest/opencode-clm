@@ -165,19 +165,14 @@ describe("budget text", () => {
 		expect(text).toMatch(/final reminder comes at 29,952 tokens/);
 		expect(text).toMatch(/\/tmp\/m\/LIVE_CONTEXT\.md/);
 	});
-	test("each tier adds at most its own sentence; the overflow line appears from the third tier up", () => {
+	test("each tier adds at most its own sentence; the third tier adds none", () => {
 		const [low, mid, high, urgent] = notices();
-		expect(low).not.toContain("overflow guard");
+		expect(low).not.toContain("Summaries");
 		expect(mid).toContain("Summaries should keep what you would otherwise have to look up again.");
-		expect(mid).not.toContain("overflow guard");
-		expect(high).toContain("Above 900 tokens the overflow guard holds back the oldest new tool results and saves them to files.");
+		expect(high).not.toContain("Summaries");
 		expect(urgent).toMatch(/^\[CLM BUDGET\] Context is at 950 of a 1,000-token budget/);
 		expect(urgent).toContain("Only 50 tokens remain, which is inside the 100-token generation reserve.");
 		expect(urgent).toContain("Edit /m/LIVE.md now to free space.");
-		expect(urgent).toContain("Above 900 tokens the overflow guard");
-	});
-	test("the overflow limit can be passed in", () => {
-		expect(budgetNoticeText(at(950), smallTiers[3]!, "/m", 800)).toContain("Above 800 tokens the overflow guard");
 	});
 	test("the estimate sets the numbers even when the provider count is larger", () => {
 		const text = budgetNoticeText(at(260, 16000), smallTiers[0]!, "/m");

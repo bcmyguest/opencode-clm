@@ -29,7 +29,7 @@ bun run check      # tsc --noEmit + bun test
   - `clm.e2e.test.ts`: command registration, the mirror re-rendered each turn, an
     accepted edit reaching the next request, a `shrink` gate refusal, budget nudges,
     auto-compaction with pins, receipts, the observation cap, and resuming a session with
-    `opencode run --session`. Not covered: the overflow guard, the continuity tools and a
+    `opencode run --session`. Not covered: the continuity tools and a
     manual `/compact`.
   - `tui.e2e.test.ts`: the TUI in a pseudo-terminal on a session with an accepted edit:
     `/clm` opens the panel, page switching, the edits page diff, a budget change from the

@@ -123,13 +123,13 @@ describe("systemGuidance", () => {
 });
 
 describe("status", () => {
-	const base: ClmStatus = { sessionID: "ses_1", mirrorPath: PATH, revision: 3, accepted: 2, rejected: 1, gate: "fit", guard: "withhold" };
+	const base: ClmStatus = { sessionID: "ses_1", mirrorPath: PATH, revision: 3, accepted: 2, rejected: 1, gate: "fit" };
 
 	test("before the first request", () => {
 		const text = statusText(base);
 		expect(text).toContain("CLM status for session ses_1");
 		expect(text).toContain(`mirror: ${PATH}`);
-		expect(text).toContain("revision 3 · edits accepted 2 · rejected 1 · gate fit · guard withhold");
+		expect(text).toContain("revision 3 · edits accepted 2 · rejected 1 · gate fit");
 		expect(text).toContain("budget: unknown until the first request");
 		expect(text).toContain("no accepted edit: the model sees the raw history");
 		expect(text).toContain("steering: none (protocol only)");

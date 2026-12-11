@@ -292,13 +292,13 @@ describe("plugin: no mirror directory can be used", () => {
 		const failedDir = failedSessionDir(h.directory);
 		await annotate(failedDir, "Not sent while off", "Hidden.");
 		await saveLiveContextState(failedDir, { ...initialLiveContextState(), enabled: false });
-		writeFileSync(join(failedDir, "overrides.json"), JSON.stringify({ version: 1, overrides: { guard: "off" } }));
+		writeFileSync(join(failedDir, "overrides.json"), JSON.stringify({ version: 1, overrides: { gate: "shrink" } }));
 		await withFailedFirstOpen(h, async () => {
 			const raw = v2Conversation();
 			// CLM was off for this session: no continuity either.
 			expect((await transform(h, structuredClone(raw))).messages).toEqual(raw);
 			expect(errors()[0]).toContain(`state.json, overrides.json, annotations.jsonl copied from ${failedDir}`);
-			expect(await command(h, "status")).toContain("guard off");
+			expect(await command(h, "status")).toContain("gate shrink");
 		});
 	});
 

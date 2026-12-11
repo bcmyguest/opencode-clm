@@ -19,14 +19,12 @@ describe("overrides.json", () => {
 		expect(fileOf(directory)).toEqual({ version: 1, overrides: { budget: 20_000 } });
 		expect(statSync(join(directory, OVERRIDES_FILE)).mode & 0o777).toBe(0o600);
 		expect(readdirSync(directory).filter((name) => name.endsWith(".tmp"))).toEqual([]);
-		await changeSetting(request(directory), "overflow", "off");
-		expect(fileOf(directory).overrides).toEqual({ budget: 20_000, guard: "off" });
-		// Setting the base value drops the key.
 		await changeSetting(request(directory), "budget", "50%");
-		expect(fileOf(directory).overrides).toEqual({ guard: "off" });
-		const read = await sessionValues(directory, base, true);
-		expect(read.values.settings.guard).toBe("off");
-		expect(showSetting("guard", read.values)).toStartWith("Overflow guard: off — ");
+		expect(fileOf(directory).overrides).toEqual({});
+		const legacy = join(directory, "legacy");
+		await writeOverrides(legacy, {});
+		writeFileSync(join(legacy, OVERRIDES_FILE), JSON.stringify({ version: 1, overrides: { guard: "off" } }));
+		expect(await readOverrides(legacy)).toEqual({ overrides: {} });
 		await resetSettings(directory);
 		expect(fileOf(directory)).toEqual({ version: 1, overrides: {} });
 	});
@@ -51,7 +49,7 @@ describe("overrides.json", () => {
 		await writeOverrides(directory, {});
 		chmodSync(directory, 0o500);
 		try {
-			await expect(changeSetting(request(directory), "guard", "off")).rejects.toThrow("Settings unchanged: saving");
+			await expect(changeSetting(request(directory), "budget", "21k")).rejects.toThrow("Settings unchanged: saving");
 		} finally {
 			chmodSync(directory, 0o700);
 		}
@@ -90,7 +88,7 @@ describe("budget percentages in overrides.json", () => {
 		await expect(changeSetting(request(directory), "budget", "0%")).rejects.toThrow(/^budget must be/);
 		expect(fileOf(directory).overrides).toEqual({ budget: "25%" });
 		const bad = parseOverridesText(JSON.stringify({ version: 1, overrides: { budget: "250%", guard: "off" } }));
-		expect(bad.overrides).toEqual({ guard: "off" });
+		expect(bad.overrides).toEqual({});
 		expect(bad.warning).toContain("budget");
 	});
 });

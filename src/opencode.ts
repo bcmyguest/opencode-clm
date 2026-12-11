@@ -1,7 +1,7 @@
 /**
  * Conversion between OpenCode's `{ info, parts }` messages (as delivered to
  * `experimental.chat.messages.transform`) and the flat message list the core
- * (context-document.ts, projection.ts, observation.ts, overflow.ts) works on.
+ * (context-document.ts, projection.ts, observation.ts) works on.
  *
  * Takes the place of pi-clm's identity cast between AgentMessage and LiveContextMessage
  * (pi-clm src/index.ts, MIT, Copyright 2026 Emanuel Casco): Pi already stores pi-shaped
@@ -38,7 +38,7 @@
  * Identity rule for `unflatten`: a block the model did not touch maps back to the current
  * raw OpenCode object (looked up by `ocMessageID` and call id), so untouched messages reach
  * the provider exactly as OpenCode would send them. Only edited user and assistant bodies,
- * tool results flagged `edited`, `withheld` or `capped`, and notes are synthesized. One
+ * tool results flagged `edited` or `capped`, and notes are synthesized. One
  * exception: an untouched result that OpenCode's prune cleared while the flat text kept the
  * full output (inside an accepted revision) is sent with the flat text.
  */
@@ -245,11 +245,12 @@ function textPart(message: OcMessage, text: string, kind: string): OcPart {
 
 /**
  * A tool part with its output replaced: the call keeps its pairing, only the result text
- * changes. A capped result keeps its attachments; an edited or withheld one drops them.
+ * changes. A capped result keeps its attachments; an edited one drops them.
  */
 function withOutput(part: OcPart, result: LiveContextMessage, output = textOf(result)): OcPart {
 	const state = part.state ?? {};
 	const start = Number(state.time?.start ?? 0);
+	// `withheld` marks overflow-guard notes kept in checkpoints written before the guard was retired.
 	const keepAttachments = result.edited !== true && result.withheld !== true;
 	return {
 		...part,
