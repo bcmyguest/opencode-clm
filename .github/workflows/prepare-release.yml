@@ -34,7 +34,7 @@ jobs:
           fetch-depth: 0 # git-cliff needs full history and tags
 
       - name: Install git-cliff
-        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: git-cliff
 
