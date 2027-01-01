@@ -16,5 +16,5 @@ near OpenCode's threshold and stops prompting after four requests without an acc
 
 `.agents/skills/sync-pi-clm/SKILL.md` guides upstream syncs. Its `upstream.sha` file records
 the last incorporated pi-clm commit. A local weekly timer invokes the skill through
-the ChatGPT-signed-in Codex CLI with a Luna orchestrator and builder plus a Sol reviewer;
+Claude Code on its signed-in plan, with separate plan, build and review passes;
 the timer itself is not in this repo.
