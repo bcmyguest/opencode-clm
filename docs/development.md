@@ -62,8 +62,8 @@ The e2e harness (`test/e2e/harness.ts`) uses the same form.
 against `@opencode/cli@2.2.6`. `codeql.yml` runs CodeQL.
 
 `.agents/skills/sync-pi-clm/SKILL.md` describes upstream syncs. The local weekly timer runs
-the ChatGPT-signed-in Codex CLI with a Luna orchestrator and builder, then a Sol
-reviewer, and leaves a tested local branch. The timer and its runner are under the user's home
+Claude Code on its signed-in plan, with separate passes that plan, port and review, and
+leaves a tested local branch. The timer and its runner are under the user's home
 directory, outside this repository. Review and merge the branch before the next sync.
 
 ## Commits
